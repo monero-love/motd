@@ -66,6 +66,7 @@ class AttachmentUiModelsTest {
         assertEquals("rolling 180 days", backendRetention(PasteBackendConfig(backend = AttachmentBackend.CNET)))
         assertEquals("3–100 days by size", backendRetention(PasteBackendConfig(backend = AttachmentBackend.X0_AT)))
         assertEquals("server policy", backendRetention(PasteBackendConfig(backend = AttachmentBackend.SOJU_FILEHOST)))
+        assertEquals("168 h", backendRetention(PasteBackendConfig()))
     }
 
     @Test fun dickordBinaryMediaPrefersAdvertisedFileHostOnly() {
@@ -80,7 +81,7 @@ class AttachmentUiModelsTest {
                 preferredUploadConfig(source, configured, sojuFileHostAvailable = true, preferSojuFileHost = true).backend,
             )
             assertEquals(
-                AttachmentBackend.CRAFTERBIN,
+                AttachmentBackend.DROP_FO,
                 preferredUploadConfig(
                     source,
                     configured.forBackend(AttachmentBackend.TERMBIN),

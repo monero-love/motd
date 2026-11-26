@@ -133,6 +133,9 @@ encryption keys in its Android Keystore-protected local storage.
 
 [HexDroid wire formats and HexChat plugin](https://hexdroid.org/encryption)
 
+The default destination for hosted attachments is [drop.fo](https://drop.fo).
+Change the provider in **Settings → Uploads** or before an individual upload.
+
 ## Development
 
 The Nix flake pins the toolchain (JDK 21 + Android SDK); run everything under

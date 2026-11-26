@@ -622,6 +622,8 @@
     <string name="settings_upload_limit_desc">App limit: 1–%1$d MiB. The service may allow less.</string>
     <string name="settings_upload_limit_error">Enter a whole number from 1 to %1$d MiB. The saved limit is unchanged.</string>
     <string name="settings_upload_crafterbin_guidance">CrafterBin hosts files, photos, and text. Configure secret URLs and expiry in Security &amp; privacy.</string>
+    <string name="settings_upload_drop_fo_guidance">drop.fo hosts files, photos, and text with unlisted links. Set link expiry in Security &amp; privacy.</string>
+    <string name="settings_upload_drop_fo_expiry">Enter hours or a duration such as 7 days. Leave blank to use the server policy.</string>
     <string name="settings_upload_litterbox_guidance">Litterbox hosts temporary files, photos, and text. Choose how long uploads remain available in Security &amp; privacy.</string>
     <string name="settings_upload_custom_guidance">Custom uploads use your configured service. Secret URL and expiry requests are in Security &amp; privacy; support depends on the endpoint.</string>
     <string name="settings_upload_about_soju">About Soju</string>
@@ -2427,6 +2429,9 @@
         <item quantity="other">%1$d hours</item>
     </plurals>
     <string name="upload_backend_crafterbin" translatable="false">CrafterBin</string>
+    <string name="upload_backend_drop_fo" translatable="false">drop.fo</string>
+    <string name="upload_backend_drop_fo_desc">Files, photos, and text · unlisted links with configurable expiry</string>
+    <string name="upload_drop_fo_link">Anyone with the link can download</string>
     <string name="upload_backend_zero_x_zero" translatable="false">0x0.st</string>
     <string name="upload_backend_x0_at" translatable="false">x0.at</string>
     <string name="upload_backend_custom">Custom HTTPS</string>

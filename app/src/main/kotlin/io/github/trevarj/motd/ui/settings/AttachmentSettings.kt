@@ -159,6 +159,7 @@ fun UploadsSettingsContent(
                 message =
                     stringResource(
                         when (backend) {
+                            AttachmentBackend.DROP_FO -> R.string.settings_upload_drop_fo_guidance
                             AttachmentBackend.CRAFTERBIN, AttachmentBackend.ZERO_X_ZERO -> R.string.settings_upload_crafterbin_guidance
                             AttachmentBackend.CUSTOM_0X0 -> R.string.settings_upload_custom_guidance
                             AttachmentBackend.LITTERBOX -> R.string.settings_upload_litterbox_guidance
@@ -174,6 +175,7 @@ fun UploadsSettingsContent(
             )
             val website =
                 when (backend) {
+                    AttachmentBackend.DROP_FO -> backend.endpoint
                     AttachmentBackend.CRAFTERBIN -> "https://crafterbin.glennstack.dev"
                     AttachmentBackend.X0_AT -> "https://x0.at"
                     AttachmentBackend.CNET -> "https://paste.c-net.org"
@@ -414,6 +416,7 @@ internal fun uploadLimitMaximumMiB(backend: AttachmentBackend): Long = backendMa
 internal fun backendHasPrivacyControls(backend: AttachmentBackend): Boolean =
     backend in
         setOf(
+            AttachmentBackend.DROP_FO,
             AttachmentBackend.CRAFTERBIN,
             AttachmentBackend.ZERO_X_ZERO,
             AttachmentBackend.CUSTOM_0X0,
@@ -424,6 +427,7 @@ internal fun backendHasPrivacyControls(backend: AttachmentBackend): Boolean =
 internal fun attachmentBackendLabel(backend: AttachmentBackend): String =
     stringResource(
         when (backend) {
+            AttachmentBackend.DROP_FO -> R.string.upload_backend_drop_fo
             AttachmentBackend.CRAFTERBIN -> R.string.upload_backend_crafterbin
             AttachmentBackend.ZERO_X_ZERO -> R.string.upload_backend_zero_x_zero
             AttachmentBackend.X0_AT -> R.string.upload_backend_x0_at
@@ -441,6 +445,7 @@ internal fun attachmentBackendLabel(backend: AttachmentBackend): String =
 internal fun backendDescription(backend: AttachmentBackend): String =
     stringResource(
         when (backend) {
+            AttachmentBackend.DROP_FO -> R.string.upload_backend_drop_fo_desc
             AttachmentBackend.CRAFTERBIN -> R.string.upload_backend_crafterbin_desc
             AttachmentBackend.ZERO_X_ZERO -> R.string.upload_backend_zero_x_zero_desc
             AttachmentBackend.X0_AT -> R.string.upload_backend_x0_at_desc

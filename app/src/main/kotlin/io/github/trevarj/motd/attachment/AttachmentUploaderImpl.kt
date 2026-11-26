@@ -119,6 +119,18 @@ class AttachmentUploaderImpl
                                     }
                                 }
 
+                                PasteProtocol.MULTIPART_RUSTYPASTE -> {
+                                    uploadMultipart(
+                                        source = sanitized,
+                                        config = safe,
+                                        fieldName = "file",
+                                        fields = emptyList(),
+                                        progress = progress,
+                                        headers = dropFoExpiryHeader(safe.expiry)?.let { mapOf("Expire" to it) }.orEmpty(),
+                                        parse = { body, _ -> record(sanitized, safe, dropFoResultUrl(body)) },
+                                    )
+                                }
+
                                 PasteProtocol.RAW_CNET -> {
                                     uploadCNet(sanitized, safe, progress)
                                 }
@@ -399,13 +411,16 @@ class AttachmentUploaderImpl
             fieldName: String,
             fields: List<Pair<String, String>>,
             progress: suspend (Long, Long?) -> Unit,
+            headers: Map<String, String> = emptyMap(),
             parse: (String, HttpURLConnection) -> UploadRecord,
         ): UploadRecord {
             val boundary = "motd-${UUID.randomUUID()}"
             val connection =
                 connection(config.endpoint, "POST").apply {
+                    if (config.backend == AttachmentBackend.DROP_FO) instanceFollowRedirects = false
                     doOutput = true
                     setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+                    headers.forEach { (name, value) -> setRequestProperty(name, value) }
                     setChunkedStreamingMode(STREAM_BUFFER_BYTES)
                 }
             return executeUpload(connection) {
@@ -657,6 +672,21 @@ internal fun multipart0x0Fields(config: PasteBackendConfig): List<Pair<String, S
         if (config.secretUrl) add("secret" to "")
         config.expiry?.takeIf(String::isNotBlank)?.let { add("expires" to it) }
     }
+
+internal fun dropFoExpiryHeader(expiry: String?): String? {
+    if (expiry == null) return null
+    val hours =
+        expiry.toIntOrNull()?.takeIf { it > 0 }
+            ?: throw UploadException("Set a positive upload expiry in hours or days for drop.fo.")
+    return "${hours}h"
+}
+
+internal fun dropFoResultUrl(body: String): String {
+    val result = firstHttpsUrl(body)
+    val host = httpsUploadUri(result)?.host
+    if (!"drop.fo".equals(host, ignoreCase = true)) throw UploadException("drop.fo returned an unexpected link.")
+    return result
+}
 
 private fun connection(
     endpoint: String,

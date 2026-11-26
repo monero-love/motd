@@ -112,11 +112,11 @@ private fun uploadSearchSpecs(backend: AttachmentBackend): List<SettingsSearchSp
                 ),
             )
         }
-        if (backend in setOf(AttachmentBackend.CRAFTERBIN, AttachmentBackend.ZERO_X_ZERO, AttachmentBackend.CUSTOM_0X0, AttachmentBackend.LITTERBOX)) {
+        if (backendHasPrivacyControls(backend)) {
             add(
                 spec(
                     R.string.settings_upload_privacy,
-                    R.string.settings_upload_secret_desc,
+                    if (backend == AttachmentBackend.DROP_FO) R.string.settings_upload_drop_fo_expiry else R.string.settings_upload_secret_desc,
                     "secret expiry retention",
                     SettingsSearchPage.SECURITY,
                     SettingsTarget.UPLOAD_PRIVACY,

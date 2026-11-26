@@ -205,7 +205,7 @@ internal fun preferredUploadConfig(
         }
 
         !configured.backend.supports(source) -> {
-            configured.forBackend(AttachmentBackend.CRAFTERBIN)
+            configured.forBackend(AttachmentBackend.DROP_FO)
         }
 
         else -> {
@@ -1448,6 +1448,7 @@ private fun UploadPrivacyCard(config: PasteBackendConfig) {
                 Text(
                     when {
                         termbin -> stringResource(R.string.upload_termbin_unencrypted)
+                        config.backend == AttachmentBackend.DROP_FO -> stringResource(R.string.upload_drop_fo_link)
                         config.backend == AttachmentBackend.SOJU_FILEHOST -> stringResource(R.string.upload_soju_private_title)
                         config.backend == AttachmentBackend.CNET -> "Unguessable, deletable link"
                         safe -> stringResource(R.string.upload_privacy_title)
@@ -1524,6 +1525,10 @@ private fun sameUploadConsent(
                 disclosed.secretUrl == current.secretUrl && disclosed.expiry == current.expiry
             }
 
+            AttachmentBackend.DROP_FO -> {
+                disclosed.expiry == current.expiry
+            }
+
             AttachmentBackend.X0_AT -> {
                 disclosed.secretUrl == current.secretUrl
             }
@@ -1539,6 +1544,10 @@ private fun sameUploadConsent(
 
 internal fun backendRetention(config: PasteBackendConfig): String =
     when (config.backend) {
+        AttachmentBackend.DROP_FO -> {
+            config.expiry?.let { "$it h" } ?: "server default"
+        }
+
         AttachmentBackend.CRAFTERBIN, AttachmentBackend.ZERO_X_ZERO, AttachmentBackend.CUSTOM_0X0 -> {
             config.expiry ?: "server default"
         }

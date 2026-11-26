@@ -7,7 +7,7 @@ import okio.utf8Size
 import java.io.File
 import java.util.Locale
 
-enum class PasteProtocol { TERMBIN, MULTIPART_0X0, RAW_CNET, MULTIPART_UGUU, MULTIPART_CATBOX, SOJU_FILEHOST }
+enum class PasteProtocol { TERMBIN, MULTIPART_0X0, MULTIPART_RUSTYPASTE, RAW_CNET, MULTIPART_UGUU, MULTIPART_CATBOX, SOJU_FILEHOST }
 
 enum class AttachmentBackend(
     val label: String,
@@ -15,6 +15,7 @@ enum class AttachmentBackend(
     val endpoint: String?,
     val acceptsBinary: Boolean,
 ) {
+    DROP_FO("drop.fo", PasteProtocol.MULTIPART_RUSTYPASTE, "https://drop.fo", true),
     CUSTOM_0X0("Custom", PasteProtocol.MULTIPART_0X0, null, true),
     CRAFTERBIN("CrafterBin", PasteProtocol.MULTIPART_0X0, "https://crafterbin.glennstack.dev", true),
     ZERO_X_ZERO("0x0.st", PasteProtocol.MULTIPART_0X0, "https://0x0.st", true),
@@ -94,8 +95,8 @@ internal fun AttachmentSource.sizeOrNull(): Long? =
 
 @Serializable
 data class PasteBackendConfig(
-    val backend: AttachmentBackend = AttachmentBackend.CRAFTERBIN,
-    val endpoint: String = EndpointPreset.CRAFTERBIN.endpoint!!,
+    val backend: AttachmentBackend = AttachmentBackend.DROP_FO,
+    val endpoint: String = AttachmentBackend.DROP_FO.endpoint!!,
     val customEndpoint: String = EndpointPreset.CRAFTERBIN.endpoint!!,
     val expiry: String? = "168",
     val litterboxExpiry: String = DEFAULT_LITTERBOX_EXPIRY,
@@ -189,12 +190,14 @@ interface AttachmentUploader {
 }
 
 const val DEFAULT_PUBLIC_LIMIT_BYTES = 25L * 1024 * 1024
+const val MAX_DROP_FO_BYTES = 500_000_000L
 const val MAX_CUSTOM_LIMIT_BYTES = 512L * 1024 * 1024
 const val MAX_X0AT_LIMIT_BYTES = 1024L * 1024 * 1024
 
 /** Per-backend upload ceiling. Custom endpoints and x0.at allow larger files than the public default. */
 fun backendMaxBytes(backend: AttachmentBackend): Long =
     when (backend) {
+        AttachmentBackend.DROP_FO -> MAX_DROP_FO_BYTES
         AttachmentBackend.CUSTOM_0X0 -> MAX_CUSTOM_LIMIT_BYTES
         AttachmentBackend.X0_AT -> MAX_X0AT_LIMIT_BYTES
         else -> DEFAULT_PUBLIC_LIMIT_BYTES
@@ -336,7 +339,7 @@ fun normalizedConfig(config: PasteBackendConfig): PasteBackendConfig {
         validateEndpoint(config.customEndpoint)
             ?: validateEndpoint(config.endpoint)
             ?: AttachmentBackend.CRAFTERBIN.endpoint!!
-    val backend = config.backend.takeUnless { it == AttachmentBackend.ZERO_X_ZERO } ?: AttachmentBackend.CRAFTERBIN
+    val backend = config.backend.takeUnless { it == AttachmentBackend.ZERO_X_ZERO } ?: AttachmentBackend.DROP_FO
     val endpoint = backend.endpoint ?: customEndpoint
     val maximum = backendMaxBytes(backend)
     return config.copy(

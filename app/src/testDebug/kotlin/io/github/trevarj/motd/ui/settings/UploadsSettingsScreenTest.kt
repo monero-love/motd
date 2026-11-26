@@ -98,6 +98,7 @@ class UploadsSettingsScreenTest {
         render()
         val sites =
             listOf(
+                AttachmentBackend.DROP_FO to "https://drop.fo",
                 AttachmentBackend.CRAFTERBIN to "https://crafterbin.glennstack.dev",
                 AttachmentBackend.X0_AT to "https://x0.at",
                 AttachmentBackend.CNET to "https://paste.c-net.org",

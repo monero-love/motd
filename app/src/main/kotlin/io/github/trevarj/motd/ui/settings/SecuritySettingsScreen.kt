@@ -297,21 +297,25 @@ internal fun UploadPrivacyControls(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
             )
             when (config.backend) {
-                AttachmentBackend.CRAFTERBIN, AttachmentBackend.ZERO_X_ZERO, AttachmentBackend.CUSTOM_0X0 -> {
-                    SwitchRow(
-                        title = stringResource(R.string.settings_upload_secret),
-                        subtitle = stringResource(R.string.settings_upload_secret_desc),
-                        checked = config.secretUrl,
-                        onCheckedChange = { value -> onUpdate { it.copy(secretUrl = value) } },
-                        switchTag = "settings_upload_secret",
-                    )
+                AttachmentBackend.DROP_FO, AttachmentBackend.CRAFTERBIN, AttachmentBackend.ZERO_X_ZERO, AttachmentBackend.CUSTOM_0X0 -> {
+                    if (config.backend != AttachmentBackend.DROP_FO) {
+                        SwitchRow(
+                            title = stringResource(R.string.settings_upload_secret),
+                            subtitle = stringResource(R.string.settings_upload_secret_desc),
+                            checked = config.secretUrl,
+                            onCheckedChange = { value -> onUpdate { it.copy(secretUrl = value) } },
+                            switchTag = "settings_upload_secret",
+                        )
+                    }
                     val expiryDays = uploadExpiryWholeDays(config.expiry)
                     OutlinedTextField(
                         colors = readableOutlinedTextFieldColors(),
                         value = expiryDays?.let { pluralStringResource(R.plurals.settings_upload_expiry_days, it, it) } ?: config.expiry.orEmpty(),
                         onValueChange = { value -> onUpdate { it.copy(expiry = uploadExpiryHours(value)) } },
                         label = { Text(stringResource(R.string.settings_upload_expiry)) },
-                        supportingText = { Text(stringResource(R.string.settings_upload_expiry_desc)) },
+                        supportingText = {
+                            Text(stringResource(if (config.backend == AttachmentBackend.DROP_FO) R.string.settings_upload_drop_fo_expiry else R.string.settings_upload_expiry_desc))
+                        },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).testTag("settings_upload_expiry"),
                     )

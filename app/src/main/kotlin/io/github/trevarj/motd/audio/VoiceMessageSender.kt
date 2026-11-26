@@ -241,6 +241,10 @@ internal fun voiceExpiryFor(
 ): String? {
     val hours =
         when (config.backend) {
+            AttachmentBackend.DROP_FO -> {
+                config.expiry?.toLongOrNull()?.takeIf { it > 0 }
+            }
+
             AttachmentBackend.UGUU -> {
                 3L
             }

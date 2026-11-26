@@ -12,10 +12,17 @@ class AttachmentModelsTest {
         assertEquals("https://0x0.st", EndpointPreset.ZERO_X_ZERO.endpoint)
     }
 
-    @Test fun crafterBinRemainsTheWorkingDefault() {
+    @Test fun dropFoIsTheDefaultAndUsesRustypasteProtocol() {
         val config = PasteBackendConfig()
-        assertEquals(AttachmentBackend.CRAFTERBIN, config.backend)
-        assertEquals(EndpointPreset.CRAFTERBIN.endpoint, config.endpoint)
+        assertEquals(AttachmentBackend.DROP_FO, config.backend)
+        assertEquals("https://drop.fo", config.endpoint)
+        assertEquals(PasteProtocol.MULTIPART_RUSTYPASTE, config.protocol)
+        assertEquals("168h", dropFoExpiryHeader(config.expiry))
+        assertEquals(500_000_000L, backendMaxBytes(config.backend))
+        assertEquals("https://drop.fo/example.txt", dropFoResultUrl("https://drop.fo/example.txt\n"))
+        assertNull(dropFoExpiryHeader(null))
+        assertTrue(runCatching { dropFoExpiryHeader("never\r\nOther: value") }.isFailure)
+        assertTrue(runCatching { dropFoResultUrl("https://example.com/example.txt") }.isFailure)
     }
 
     @Test fun curatedBackendsHaveExpectedProtocolsAndHttpsEndpoints() {
@@ -138,11 +145,11 @@ class AttachmentModelsTest {
         )
     }
 
-    @Test fun disabled0x0BackendFallsBackToCrafterbin() {
+    @Test fun disabled0x0BackendFallsBackToDropFo() {
         assertFalse(AVAILABLE_ATTACHMENT_BACKENDS.contains(AttachmentBackend.ZERO_X_ZERO))
         val config = normalizedConfig(PasteBackendConfig(backend = AttachmentBackend.ZERO_X_ZERO))
-        assertEquals(AttachmentBackend.CRAFTERBIN, config.backend)
-        assertEquals(AttachmentBackend.CRAFTERBIN.endpoint, config.endpoint)
+        assertEquals(AttachmentBackend.DROP_FO, config.backend)
+        assertEquals(AttachmentBackend.DROP_FO.endpoint, config.endpoint)
     }
 
     @Test fun publicLimitIsCappedAt25MiB() {

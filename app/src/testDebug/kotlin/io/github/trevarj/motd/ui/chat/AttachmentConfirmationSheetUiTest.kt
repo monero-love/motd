@@ -592,7 +592,7 @@ class AttachmentConfirmationSheetUiTest {
             compose.onNodeWithTag("attachment_photos_browse").performClick()
             returnFromFilePicker(uri)
             awaitConfirmation()
-            compose.onNodeWithText(AttachmentBackend.CRAFTERBIN.label).assertIsDisplayed()
+            compose.onNodeWithText(AttachmentBackend.DROP_FO.label).assertIsDisplayed()
 
             compose.runOnIdle {
                 connection = connection.copy(isupport = mapOf(SOJU_FILEHOST_TOKEN to "https://irc.example/uploads"))
