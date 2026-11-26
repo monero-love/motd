@@ -24,8 +24,10 @@ class EncryptedIrcClientTest {
             val scope = CoroutineScope(coroutineContext + SupervisorJob())
             val wire = FakeTransport()
             val key = Agm.decodeKey(Agm.generateKey())
+            val pmKey = Agm.decodeKey(Agm.generateKey())
             val config = IrcClientConfig("irc.example", 6697, true, "alice", "alice", "Alice")
-            val client = IrcClient(config, wire.factory(), scope, agmKeyForTarget = { key.takeIf { _ -> it == "#secure" } })
+            val keys = mapOf("#secure" to key, "bob" to pmKey)
+            val client = IrcClient(config, wire.factory(), scope, agmKeyForTarget = keys::get)
             try {
                 withTimeout(5_000) {
                     client.start()
@@ -42,17 +44,39 @@ class EncryptedIrcClientTest {
                     assertTrue(client.sendMessage("#ordinary", "ordinary message", null, "ordinary-test"))
                     assertEquals("ordinary message", IrcMessage.parse(wire.sent.last()).params.last())
 
+                    val query = Agm.query("bob", "ALICE")
+                    assertTrue(client.sendMessage("Bob", "private query message", null, "private-test"))
+                    val pm = IrcMessage.parse(wire.sent.last())
+                    assertEquals("Bob", pm.params.first())
+                    assertFalse(pm.params.last().contains("private query message"))
+                    assertEquals("private query message", Agm.decrypt(pm.params.last(), pmKey, query)?.text)
+
                     val encrypted = Agm.encrypt("message from a peer", key, "#secure")
                     wire.feed(":bob!u@h PRIVMSG #secure :$encrypted")
-                    var event: IrcEvent
-                    do {
-                        event = client.criticalEvents.receive()
-                    } while (event !is IrcEvent.ChatMessage)
-                    assertEquals("message from a peer", event.text)
+                    assertEquals("message from a peer", nextChat(client).text)
+
+                    wire.feed(":Bob!u@h PRIVMSG alice :${Agm.encrypt("private reply", pmKey, query)}")
+                    val privateReply = nextChat(client)
+                    assertEquals("private reply", privateReply.text)
+                    assertEquals("Bob", privateReply.source.nick)
+                    assertEquals("alice", privateReply.target)
+
+                    wire.feed(":alice!u@h PRIVMSG Bob :${pm.params.last()}")
+                    val echo = nextChat(client)
+                    assertEquals("private query message", echo.text)
+                    assertEquals("Bob", echo.target)
+                    assertTrue(echo.isSelf)
                 }
             } finally {
                 client.stop()
                 scope.cancel()
             }
         }
+
+    private suspend fun nextChat(client: IrcClient): IrcEvent.ChatMessage {
+        while (true) {
+            val event = client.criticalEvents.receive()
+            if (event is IrcEvent.ChatMessage) return event
+        }
+    }
 }

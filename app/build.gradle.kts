@@ -369,7 +369,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "io.github.trevarj.motd"
+        applicationId = providers.gradleProperty("motdApplicationId").getOrElse("io.github.trevarj.motd")
         minSdk = 26
         targetSdk = 36
         // Release CI and F-Droid supply these explicitly; the checked-in Gradle properties provide
