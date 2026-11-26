@@ -359,6 +359,13 @@ class ChatViewModel
         contentPreviewPrefs: ContentPreviewPrefs,
         private val readAloudController: ReadAloudController,
     ) : ViewModel() {
+        internal suspend fun beginAgeConversation(
+            networkId: Long,
+            target: String,
+        ) {
+            withContext(Dispatchers.IO) { connectionManager.clientFor(networkId)?.beginAgeConversation(target) }
+        }
+
         private val foolPreferencesEditor = FoolPreferencesEditor(settingsRepository)
 
         val contentPreviews: StateFlow<ContentPreviewConfig> =

@@ -27,11 +27,13 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
@@ -88,6 +90,7 @@ import io.github.trevarj.motd.e2e.robots.OnboardingRobot
 import io.github.trevarj.motd.e2e.robots.PaletteRobot
 import io.github.trevarj.motd.e2e.robots.SettingsRobot
 import io.github.trevarj.motd.e2e.robots.TimelineRobot
+import io.github.trevarj.motd.irc.crypto.Agm
 import io.github.trevarj.motd.irc.event.IrcClientState
 import io.github.trevarj.motd.irc.event.IrcEvent
 import io.github.trevarj.motd.service.MotdNotifications
@@ -875,6 +878,43 @@ class RequiredHeadlessE2eTest {
         milestones.record("notification_restore_stable", "buffer=$bufferId event=${firstUnread.id}")
     }
 
+    private fun exerciseSecureChat(
+        bootstrap: E2eBootstrap,
+        roomId: Long,
+        peer: FixtureIrcClient,
+        messages: MessageLifecycleProbe,
+    ) {
+        val channel = bootstrap.args.channel
+        val keyText = Agm.generateKey()
+        val key = Agm.decodeKey(keyText)
+        val plain = "Secure chat fixture ${bootstrap.args.runId}"
+        ChatRobot(compose).apply {
+            click("chat_overflow")
+            click("chat_secure_chat")
+        }
+        compose.onNodeWithTag("secure_chat_key").performTextInput(keyText)
+        compose.onNodeWithTag("secure_chat_apply").performClick()
+        val fingerprint = Agm.safetyNumber(key)
+        compose.waitUntil("AGM key persisted", 10_000) {
+            compose.onAllNodesWithText(fingerprint, substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithTag("secure_chat_close").performClick()
+        peer.sendMessage(channel, Agm.encrypt(plain, key, Agm.channel(channel)))
+        peer.flushThroughServer("securechat")
+        val received = runBlocking { messages.awaitCanonicalFromAnySender(plain, roomId) }
+        TimelineRobot(compose).assertMessageVisible(received.tag())
+
+        ChatRobot(compose).apply {
+            click("chat_overflow")
+            click("chat_secure_chat")
+        }
+        ChatRobot(compose).click("secure_chat_remove_agm")
+        compose.waitUntil("Temporary AGM key removed", 10_000) {
+            compose.onAllNodesWithText(fingerprint, substring = true).fetchSemanticsNodes().isEmpty()
+        }
+        compose.onNodeWithTag("secure_chat_close").performClick()
+    }
+
     @Test
     fun bootstrappedNavigationSettingsAndBouncerSmoke() {
         val (bootstrap, network) = launchBootstrapped()
@@ -888,6 +928,10 @@ class RequiredHeadlessE2eTest {
         val token = "fools${bootstrap.args.runId.filter(Char::isLetterOrDigit).takeLast(16)}"
         val messages = MessageLifecycleProbe(bootstrap.seams.search(), milestones)
         FixtureIrcClient.connect(bootstrap.args).use { peer ->
+            ChatListRobot(compose).open(roomId)
+            exerciseSecureChat(bootstrap, roomId, peer, messages)
+            scenario.scenario?.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+            ChatListRobot(compose).awaitTag("chatlist_row_$roomId")
             peer.sendMessage(bootstrap.args.channel, "$token hidden")
             peer.flushThroughServer("${token}hidden")
             val hidden = runBlocking { messages.awaitCanonicalFromAnySender("$token hidden", roomId) }

@@ -115,6 +115,24 @@ upstream networks from a single connection. For CLoak, follow the
 For SOCKS5, Tor, or embedded VLESS (TCP + REALITY or WebSocket + TLS), see the
 [obfuscation guide](docs/obfuscation.md).
 
+## Secure chat
+
+Open **Secure chat** from the menu in a channel or private conversation.
+
+- **+AGM** uses a shared AES-256-GCM key. Generate or import the Base64 key,
+  save it, and compare safety numbers outside IRC. In the HexChat companion
+  plugin, use `/AGM-SET <target> <base64>` with the same key.
+- **+AGE** uses HexDroid's automatic identity and session protocol. Enable it
+  on both clients and compare the pinned peer identity out of band for private
+  chats. If a private send fails while the handshake is starting, retry it
+  once the peer has enabled +AGE.
+
+Both modes encrypt IRC message bodies. IRC routing metadata and files uploaded
+through a separate file host are outside the chat encryption. MOTD keeps the
+encryption keys in its Android Keystore-protected local storage.
+
+[HexDroid wire formats and HexChat plugin](https://hexdroid.org/encryption)
+
 ## Development
 
 The Nix flake pins the toolchain (JDK 21 + Android SDK); run everything under

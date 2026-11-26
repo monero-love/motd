@@ -1,5 +1,8 @@
 package io.github.trevarj.motd.irc.client
 
+import io.github.trevarj.motd.irc.crypto.AgmSession
+import io.github.trevarj.motd.irc.crypto.age.AgeChatConfiguration
+import io.github.trevarj.motd.irc.crypto.age.AgeChatSession
 import io.github.trevarj.motd.irc.event.*
 import io.github.trevarj.motd.irc.ext.BatchAssembler
 import io.github.trevarj.motd.irc.ext.BatchChild
@@ -258,7 +261,11 @@ class IrcClient(
     private val observerBufferCapacity: Int = OBSERVER_EVENT_CAPACITY,
     private val nickRecoveryGuard: NickRecoveryGuard = NickRecoveryGuard(),
     clientVersion: String = "motd",
+    private val agmKeyForTarget: ((String) -> ByteArray?)? = null,
+    ageConfiguration: AgeChatConfiguration? = null,
 ) {
+    private val agm = agmKeyForTarget?.let(::AgmSession)
+    private val age = ageConfiguration?.let(::AgeChatSession)
     private val _state = MutableStateFlow<IrcClientState>(IrcClientState.Disconnected)
     val state: StateFlow<IrcClientState> = _state.asStateFlow()
     private val _joinedChannels = MutableStateFlow<Set<String>>(emptySet())
@@ -496,12 +503,22 @@ class IrcClient(
         lm.start()
 
         var metadataWireSequence = 0L
+        agm?.reset()
+        outboundLock.withLock { age?.reset() }
         try {
             t.incoming.collect { line ->
                 wd.onInbound()
                 val parsed =
                     try {
-                        IrcMessage.parse(line)
+                        val raw = IrcMessage.parse(line)
+                        val message = if (registered) receiveAgeFrame(t, raw) ?: return@collect else raw
+                        val session = agm
+                        if (session == null) {
+                            message
+                        } else {
+                            session.incoming(message, selfNick.get(), isupport.identityRules, isupport["STATUSMSG"].orEmpty())
+                                ?: return@collect
+                        }
                     } catch (_: IrcParseException) {
                         return@collect
                     }
@@ -1290,12 +1307,15 @@ class IrcClient(
         msg: IrcMessage,
         unlabeledWhoisLabel: String? = null,
         onWrite: (() -> Unit)? = null,
+        protectChat: Boolean = true,
     ): Boolean {
         if (msg.command.equals("WHOIS", ignoreCase = true) && (unlabeledWhoisLabel != null || !hasCap("labeled-response"))) {
             val session = unlabeledWhois.get()?.takeIf { it.transport === t } ?: return false
             return sendUnlabeledWhois(session, msg, rawLabel = unlabeledWhoisLabel ?: msg.tags["label"], onWrite = onWrite)
         }
-        val line = msg.serialize()
+        if (protectChat) sendAgeFrame(t, msg, onWrite = onWrite)?.let { return it }
+        val wire = if (protectChat) protectChatMessage(msg) ?: return false else msg
+        val line = wire.serialize()
         if (msg.command.equals("JOIN", ignoreCase = true)) {
             outboundLock.withLock {
                 val session = joinRejections.get()?.takeIf { it.transport === t }
@@ -1322,6 +1342,67 @@ class IrcClient(
             t.send(line)
         }
         return true
+    }
+
+    private fun protectChatMessage(message: IrcMessage): IrcMessage? {
+        val session = agm ?: return message
+        return try {
+            session.outgoing(message, selfNick.get(), isupport.identityRules, isupport["STATUSMSG"].orEmpty())
+        } catch (_: Exception) {
+            // An unreadable local encryption key never authorizes a plaintext send.
+            null
+        }
+    }
+
+    private suspend fun receiveAgeFrame(
+        t: IrcTransport,
+        message: IrcMessage,
+    ): IrcMessage? {
+        val session = age ?: return message
+        if (message.command !in AGE_COMMANDS) return message
+        if (message.command == "PRIVMSG" && message.params.getOrNull(1)?.startsWith("AGE ") != true) return message
+        return outboundLock.withLock {
+            val result =
+                try {
+                    session.incoming(message, selfNick.get(), isupport.identityRules)
+                } catch (_: Exception) {
+                    return@withLock message
+                }
+            if (transport === t) result.frames.forEach { t.send(it.serialize()) }
+            result.event
+        }
+    }
+
+    suspend fun beginAgeConversation(target: String) {
+        val session = age ?: return
+        outboundLock.withLock {
+            val t = transport ?: return
+            if (!registered) return
+            session.begin(target, selfNick.get(), isupport.identityRules).forEach { t.send(it.serialize()) }
+        }
+    }
+
+    private suspend fun sendAgeFrame(
+        t: IrcTransport,
+        message: IrcMessage,
+        onWrite: (() -> Unit)? = null,
+        beforeWrite: (suspend () -> Boolean)? = null,
+    ): Boolean? {
+        val session = age ?: return null
+        if (!message.command.equals("PRIVMSG", true) && !message.command.equals("NOTICE", true)) return null
+        return outboundLock.withLock {
+            if (transport !== t) return@withLock false
+            val plan =
+                try {
+                    session.outgoing(message, selfNick.get(), isupport.identityRules)
+                } catch (_: Exception) {
+                    return@withLock false
+                } ?: return@withLock null
+            if (beforeWrite != null && (!beforeWrite() || transport !== t)) return@withLock false
+            if (plan.sent) onWrite?.invoke()
+            plan.frames.forEach { t.send(it.serialize()) }
+            plan.sent
+        }
     }
 
     private suspend fun sendSerialized(
@@ -1559,14 +1640,24 @@ class IrcClient(
                 clientTags.filter { (key) -> key.startsWith('+') && canSendClientTag(caps, isupportMap, key) }
             }
         val protocolTags = contextTag?.let { requestedTags + ("+channel-context" to it) } ?: requestedTags
+        val ageTags =
+            buildMap {
+                putAll(protocolTags)
+                replyToMsgid?.let { put("+reply", it) }
+                labelTag?.let { put("label", it) }
+            }
+        val message = IrcMessage(tags = ageTags, command = "PRIVMSG", params = listOf(target, text))
+        sendAgeFrame(t, message, beforeWrite = beforeWrite)?.let { return it }
+        val protected = protectChatMessage(message) ?: return false
+        val encrypted = protected != message
         val plan =
             planChatMessage(
                 target = target,
-                text = text,
+                text = protected.params.last(),
                 replyToMsgid = replyToMsgid,
                 label = labelTag,
-                multilineLimits = if (hasMultilineWireSupport() && !forceLegacy) multilineLimits else null,
-                forceLegacy = forceLegacy,
+                multilineLimits = if (hasMultilineWireSupport() && !forceLegacy && !encrypted) multilineLimits else null,
+                forceLegacy = forceLegacy || encrypted,
                 protocolTags = protocolTags,
             ) ?: return false
         // Do NOT register a correlator deferred: the labeled echo must flow through as a normal
@@ -1577,7 +1668,7 @@ class IrcClient(
                     return false
                 }
                 if (beforeWrite == null) {
-                    sendSerialized(t, plan.message)
+                    sendSerialized(t, plan.message, protectChat = false)
                 } else {
                     val line = plan.message.serialize()
                     outboundLock.withLock {
@@ -2690,6 +2781,8 @@ class IrcClient(
         const val CHATHISTORY_CAP = "draft/chathistory"
     }
 }
+
+private val AGE_COMMANDS = setOf("PRIVMSG", "JOIN", "PART", "KICK", "QUIT", "NICK")
 
 private sealed interface AccountRegistrationWire {
     data class Success(

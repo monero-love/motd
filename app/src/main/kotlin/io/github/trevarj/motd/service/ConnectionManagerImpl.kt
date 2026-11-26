@@ -34,6 +34,7 @@ import io.github.trevarj.motd.data.db.identityRules
 import io.github.trevarj.motd.data.db.ircTarget
 import io.github.trevarj.motd.data.db.isSchedulableMessage
 import io.github.trevarj.motd.data.prefs.CertTrustStore
+import io.github.trevarj.motd.data.prefs.ChatEncryptionKeys
 import io.github.trevarj.motd.data.prefs.DataStoreSettingsRepository
 import io.github.trevarj.motd.data.prefs.HistorySyncMode
 import io.github.trevarj.motd.data.prefs.InviteEnrollmentStore
@@ -65,6 +66,8 @@ import io.github.trevarj.motd.irc.client.hasMessageRedactionCap
 import io.github.trevarj.motd.irc.client.preferredExtendedMonitor
 import io.github.trevarj.motd.irc.client.preferredNoImplicitNames
 import io.github.trevarj.motd.irc.client.preferredReplyTag
+import io.github.trevarj.motd.irc.crypto.Agm
+import io.github.trevarj.motd.irc.crypto.age.AgeChatConfiguration
 import io.github.trevarj.motd.irc.event.IrcClientState
 import io.github.trevarj.motd.irc.event.IrcEvent
 import io.github.trevarj.motd.irc.ext.MonitorCommands
@@ -856,6 +859,7 @@ class ConnectionManagerImpl
         private val historyGapFillCoordinator: dagger.Lazy<HistoryGapFillCoordinator>,
         private val bufferStore: BufferStore = BufferStore(db),
     ) : ConnectionManager {
+        private val chatEncryptionKeys = ChatEncryptionKeys(appContext)
         private val networkDao get() = db.networkDao()
         private val bufferDao get() = db.bufferDao()
         private val messageDao get() = db.messageDao()
@@ -2165,6 +2169,16 @@ class ConnectionManagerImpl
                     scope,
                     nickRecoveryGuard = nickRecoveryGuard,
                     clientVersion = "motd ${BuildConfig.VERSION_NAME}",
+                    agmKeyForTarget = { target -> chatEncryptionKeys.read(row.id, target) },
+                    ageConfiguration =
+                        AgeChatConfiguration(
+                            enabled = { target -> chatEncryptionKeys.isAgeEnabled(row.id, target) },
+                            generation = { chatEncryptionKeys.ageGeneration(row.id) },
+                            readIdentity = { chatEncryptionKeys.readAgeIdentity(row.id) },
+                            saveIdentity = { chatEncryptionKeys.saveAgeIdentity(row.id, it) },
+                            readPins = { chatEncryptionKeys.readAgePins(row.id) },
+                            savePins = { chatEncryptionKeys.saveAgePins(row.id, it) },
+                        ),
                 ),
                 proxyResolution.release,
             )
@@ -3020,11 +3034,25 @@ class ConnectionManagerImpl
                         replyTagAllowed = replyTagAllowed,
                     )
                 val bouncerServConsole = buffer.isBouncerConsole
+                val targetKey = client?.isupport?.identityRules?.normalize(buffer.ircTarget)
+                val ageEnabled = targetKey != null && chatEncryptionKeys.isAgeEnabled(buffer.networkId, targetKey)
+                val agmEnabled = targetKey != null && chatEncryptionKeys.isConfigured(buffer.networkId, targetKey)
+                val maxChunkBytes =
+                    when {
+                        ageEnabled -> 120
+                        agmEnabled -> Agm.plaintextBudget(buffer.ircTarget)
+                        else -> MAX_BYTES
+                    }
+                if (maxChunkBytes <= ACTION_OVERHEAD_BYTES) {
+                    return@sending SendAcceptance.Rejected(SendRejectionReason.INVALID_CONTENT)
+                }
                 val preferLogicalMultiline =
                     scheduled == null &&
                         client != null &&
                         ready != null &&
                         !bouncerServConsole &&
+                        !ageEnabled &&
+                        !agmEnabled &&
                         !delivery.text
                             .replace("\r\n", "\n")
                             .replace('\r', '\n')
@@ -3034,6 +3062,7 @@ class ConnectionManagerImpl
                     prepareOutgoingMessageChunks(
                         delivery.text,
                         bouncerServConsole,
+                        maxBytes = maxChunkBytes,
                         preferLogicalMultiline = preferLogicalMultiline,
                     )
                 if (chunks.isEmpty()) {

@@ -2825,4 +2825,19 @@
     <string name="scheduled_duplicate_acknowledge">I understand this could send a duplicate</string>
     <string name="scheduled_requeue">Schedule again</string>
     <string name="scheduled_formatting_help">IRC formatting codes are shown as symbols while editing.</string>
+    <string name="secure_chat_title">Secure chat</string>
+    <string name="secure_chat_close">Close</string>
+    <string name="secure_chat_age_description">HexDroid +AGE uses automatic keys. For a private chat, wait for your peer to enable it too, then retry any message that could not be sent.</string>
+    <string name="secure_chat_age_enable">Enable +AGE</string>
+    <string name="secure_chat_age_disable">Disable +AGE</string>
+    <string name="secure_chat_age_identity">Your +AGE identity %1$s</string>
+    <string name="secure_chat_age_peer">Pinned peer identity %1$s</string>
+    <string name="secure_chat_agm_description">AES-256-GCM (+AGM). Share the key and compare the safety number outside IRC.</string>
+    <string name="secure_chat_fingerprint">Safety number %1$s</string>
+    <string name="secure_chat_key">Base64 encryption key</string>
+    <string name="secure_chat_key_error">Could not load or save this encryption key. Import a valid 32-byte Base64 key.</string>
+    <string name="secure_chat_generate">Generate key</string>
+    <string name="secure_chat_copy">Copy key to share</string>
+    <string name="secure_chat_remove">Remove shared +AGM key</string>
+    <string name="secure_chat_enable">Save key and encrypt</string>
 </resources>

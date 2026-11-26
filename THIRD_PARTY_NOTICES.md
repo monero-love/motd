@@ -1,5 +1,14 @@
 # Third-party notices
 
+## HexDroid +AGE interoperability
+
+The +AGE core and session bridge are adapted from
+[HexDroid](https://github.com/boxlabss/HexDroid/tree/e3ab46b1d1cdf601227c611ec682604958df775f),
+copyright 2026 boxlabs, licensed GPL-3.0-or-later. The adapted source retains
+the original copyright and license headers. Ed25519 and X25519 primitives
+come from [Bouncy Castle](https://www.bouncycastle.org/licence.html), version
+1.84, under its MIT-style license.
+
 ## Current distribution
 
 This source tree vendors the pinned arm64-v8a libbox AAR used by the embedded

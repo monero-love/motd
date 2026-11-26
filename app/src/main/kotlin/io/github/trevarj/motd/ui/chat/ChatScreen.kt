@@ -610,6 +610,16 @@ fun ChatScreen(
     // header/composer state changes do not invalidate every lazy-list row through a new function
     // identity.
     val nickNormalizer = remember(identityRules) { identityRules::normalize }
+    val secureRoom = state.buffer?.takeIf { it.type == BufferType.CHANNEL || it.type == BufferType.QUERY }
+    var secureChatOpen by remember(secureRoom?.id) { mutableStateOf(false) }
+    if (secureChatOpen && secureRoom != null) {
+        SecureChatDialog(
+            secureRoom.networkId,
+            nickNormalizer(secureRoom.ircTarget),
+            query = secureRoom.type == BufferType.QUERY,
+            onAgeEnabled = { viewModel.beginAgeConversation(secureRoom.networkId, secureRoom.ircTarget) },
+        ) { secureChatOpen = false }
+    }
 
     val jumpTarget by viewModel.jumpTarget.collectAsStateWithLifecycle()
     val initialTarget by viewModel.initialTarget.collectAsStateWithLifecycle()
@@ -675,6 +685,7 @@ fun ChatScreen(
         }
     ChatContent(
         state = state,
+        onOpenSecureChat = secureRoom?.let { { secureChatOpen = true } },
         ebooksHelperRoomId = ebooksHelperRoomId,
         ebooksDccOffers = ebooksDccOffers,
         items = items,
@@ -1290,6 +1301,7 @@ private fun UploadedImageDraftCard(record: UploadRecord) {
 @Composable
 internal fun ChatContent(
     state: ChatState,
+    onOpenSecureChat: (() -> Unit)? = null,
     items: LazyPagingItems<MessageEntity>,
     composerEnabled: Boolean,
     presentation: ChatPresentation? = null,
@@ -4004,6 +4016,17 @@ internal fun ChatContent(
 
                 val isConversation = buffer != null && (buffer.type == BufferType.CHANNEL || buffer.type == BufferType.QUERY)
                 if (isConversation) {
+                    if (onOpenSecureChat != null) {
+                        DropdownMenuItem(
+                            modifier = Modifier.testTag("chat_secure_chat"),
+                            text = { Text(stringResource(R.string.secure_chat_title)) },
+                            leadingIcon = { Icon(Icons.Outlined.Lock, contentDescription = null) },
+                            onClick = {
+                                overflowOpen = false
+                                onOpenSecureChat()
+                            },
+                        )
+                    }
                     DropdownMenuItem(
                         modifier = Modifier.testTag("chat_read_aloud_toggle").semantics { selected = readAloudState.enabled },
                         text = {
