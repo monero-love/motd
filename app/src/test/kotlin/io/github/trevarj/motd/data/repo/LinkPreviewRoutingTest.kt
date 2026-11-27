@@ -129,7 +129,7 @@ class LinkPreviewRoutingTest {
     @Test
     fun fetch_traverses_the_route_proxy_instead_of_connecting_directly() =
         runBlocking {
-            // The MockWebServer plays an HTTP forward proxy: a proxied HttpURLConnection sends the
+            // The MockWebServer plays an HTTP forward proxy: a proxied request uses the
             // absolute-form request line to it, and never resolves or dials the target host itself.
             val proxyAddress = Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", server.port))
             val resolver = MediaRouteResolver { id -> route(id, proxy = proxyAddress) }
@@ -182,7 +182,7 @@ class LinkPreviewRoutingTest {
                     "/oembed?url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3DdQw4w9WgXcQ&format=json",
                     request.path,
                 )
-                assertEquals("www.youtube.com", request.getHeader("Host"))
+                assertEquals("www.youtube.com", request.getHeader(":authority") ?: request.getHeader("Host"))
                 assertEquals("application/json", request.getHeader("Accept"))
                 assertNull(request.getHeader("Authorization"))
                 assertNotNull(request.handshake)

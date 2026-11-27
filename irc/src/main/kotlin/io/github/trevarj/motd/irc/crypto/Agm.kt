@@ -103,6 +103,20 @@ object Agm {
         }
 }
 
+/** Recognizes the wire envelope before a caller with no chat keys maps it as visible text. */
+fun isEncryptedChatWireText(text: String): Boolean {
+    if (text.startsWith("AGE ") && text.substring(4).substringBefore(' ') in AGE_WIRE_COMMANDS) return true
+    val body =
+        if (text.startsWith('\u0001') && text.endsWith('\u0001')) {
+            text.dropLast(1).substringAfter(' ', "")
+        } else {
+            text
+        }
+    return body.startsWith(Agm.PREFIX)
+}
+
+private val AGE_WIRE_COMMANDS = setOf("FRAG", "MSG", "DEAL", "HELLO", "ACK", "PM", "CHAT", "IDENT", "INVITE", "REKEY")
+
 /** An instance belongs to one IRC connection. A key read failure must stop the send. */
 internal class AgmSession(
     private val sendKeyFor: ((String) -> ByteArray?)? = null,

@@ -2658,7 +2658,10 @@ class ChatViewModel
             networkId: Long?,
         ): AudioMetadata? = if (contentPreviews.value.showLinkPreviews) audioMetadataRepository.metadata(url, networkId) else null
 
-        fun cachedAudioMetadata(url: String): CachedAudioMetadata? = if (contentPreviews.value.showLinkPreviews) audioMetadataRepository.cached(url) else null
+        fun cachedAudioMetadata(
+            url: String,
+            networkId: Long?,
+        ): CachedAudioMetadata? = if (contentPreviews.value.showLinkPreviews) audioMetadataRepository.cached(url, networkId) else null
 
         val audioPlaybackState = audioPlaybackController.state
         val audioWaveforms = audioPlaybackController.waveforms

@@ -391,6 +391,30 @@ class EchoFlowTest {
         }
 
     @Test
+    fun decryptedSocketCopyReplacesLegacyPushWireTextWithSameServerTimeAndId() =
+        runTest {
+            val wire =
+                IrcEvent.ChatMessage(
+                    ctx = MessageContext("secure-a", 600_000, null, null, null, serverTimeSource = ServerTimeSource.TAG),
+                    kind = IrcEvent.ChatKind.PRIVMSG,
+                    source = Prefix("alice"),
+                    target = "#chan",
+                    text = "AGE CHAT envelope",
+                    isSelf = false,
+                    replyToMsgid = null,
+                )
+            processor.processPush(networkId, wire)
+            val legacyId = rows().single().id
+
+            processor.process(networkId, wire.copy(text = "decrypted body", encrypted = true))
+
+            val message = rows().single()
+            assertEquals(legacyId, message.id)
+            assertEquals("decrypted body", message.text)
+            assertTrue(message.encrypted)
+        }
+
+    @Test
     fun pushWithMsgid_thenLiveWithoutMsgid_reusesDurableRow() =
         runTest {
             val push =

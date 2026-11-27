@@ -75,6 +75,7 @@ class AgeScriptBridge(
     private val allowLegacyGroupSend: Boolean = true,
     private val acceptGroupKey: (String, Long, ByteArray) -> Boolean = { _, _, _ -> true },
     private val lastGroupKeyTime: (String) -> Long = { 0L },
+    fragmentClockMillis: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
     val myFp: String = AgeFingerprint.hex(AgeFingerprint.of(p, me.publicBundle()))
 
@@ -95,12 +96,10 @@ class AgeScriptBridge(
     /** The channel of the current game, used to route DEAL/IDENT/INVITE sends that carry no channel. */
     @Volatile private var activeChannel: String = ""
 
-    /** Reassembly buffers for chunked AGE INVITE: id -> (parts, received-count). */
-    private val inviteBufs = HashMap<String, Array<String?>>()
+    private val inviteBufs = AgeChunkReassembly(fragmentClockMillis)
     private var inviteSeq = 0
 
-    /** Reassembly buffers for AGE FRAG (generic over-long-line fragmentation): "from\u0000id" -> parts. */
-    private val fragBufs = HashMap<String, Array<String?>>()
+    private val fragBufs = AgeChunkReassembly(fragmentClockMillis)
     private var fragSeq = 0
 
     /** channel -> (memberFp -> nick), built from inbound AGE IDENT. A host keys the table from this. */
@@ -247,8 +246,8 @@ class AgeScriptBridge(
         sendableGroups.remove(channel)
         peerAnnouncements.remove(channel)
         pendingIdent.keys.removeAll { it.first == channel }
-        inviteBufs.keys.removeAll { it.startsWith("$channel\u0000") }
-        fragBufs.keys.removeAll { it.startsWith("$channel\u0000") }
+        inviteBufs.removeChannel(channel)
+        fragBufs.removeChannel(channel)
         keyMinter.remove(channel)
         roster.remove(channel)
         announcedSelf.remove(channel)
@@ -1166,26 +1165,8 @@ class AgeScriptBridge(
         from: String,
         line: String,
     ) {
-        val t = line.split(' ')
-        if (t.size < 5) return
-        val id = t[2]
-        val (iStr, nStr) = t[3].split('/').let { it.getOrNull(0) to it.getOrNull(1) }
-        val i = iStr?.toIntOrNull() ?: return
-        val n = nStr?.toIntOrNull() ?: return
-        if (i < 1 || n !in 1..AgeWire.FRAG_MAX || i > n || t[4].length > AgeWire.CHUNK) return
-        val key = "$channel\u0000$from\u0000$id"
-        if (fragBufs.size >= 32 && key !in fragBufs) return
-        val buf = fragBufs.getOrPut(key) { arrayOfNulls(n) }
-        if (buf.size != n) {
-            fragBufs.remove(key)
-            return
-        } // n changed under a reused id: reset
-        buf[i - 1] = t[4]
-        if (buf.any { it == null }) return // still reassembling
-        fragBufs.remove(key)
-        // Bound in-flight reassembly so a flood of never-completing frags can't grow unboundedly.
-        if (fragBufs.size > 32) fragBufs.clear()
-        val whole = runCatching { AgeCodec.unb64(buf.joinToString("")).toString(Charsets.UTF_8) }.getOrNull() ?: return
+        val chunks = fragBufs.accept(channel, from, line) ?: return
+        val whole = runCatching { AgeCodec.unb64(chunks).toString(Charsets.UTF_8) }.getOrNull() ?: return
         if (!whole.startsWith("AGE ") || whole.startsWith("AGE FRAG")) return // never nest / re-fragment
         onAgeLine(channel, from, whole)
     }
@@ -1195,21 +1176,8 @@ class AgeScriptBridge(
         from: String,
         line: String,
     ) {
-        // AGE INVITE <id> <i>/<n> <chunk>
-        val t = line.split(' ')
-        if (t.size < 5) return
-        val id = "$channel\u0000$from\u0000${t[2]}"
-        val (iStr, nStr) = t[3].split('/').let { it.getOrNull(0) to it.getOrNull(1) }
-        val i = iStr?.toIntOrNull() ?: return
-        val n = nStr?.toIntOrNull() ?: return
-        if (i < 1 || n !in 1..AgeWire.FRAG_MAX || i > n || t[4].length > AgeWire.CHUNK) return
-        if (inviteBufs.size >= 32 && id !in inviteBufs) return
-        val buf = inviteBufs.getOrPut(id) { arrayOfNulls(n) }
-        if (buf.size != n) return
-        buf[i - 1] = t[4]
-        if (buf.any { it == null }) return // still reassembling
-        inviteBufs.remove(id)
-        val blob = runCatching { AgeCodec.unb64(buf.joinToString("")) }.getOrNull() ?: return
+        val chunks = inviteBufs.accept(channel, from, line) ?: return
+        val blob = runCatching { AgeCodec.unb64(chunks) }.getOrNull() ?: return
         val senderPin = store.lookupByNick(from) ?: return
         val open =
             runCatching {

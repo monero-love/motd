@@ -419,7 +419,7 @@ fun MessageList(
     onOpenPalette: (PaletteDocument, String) -> Unit,
     cachedPreview: (String, Long?) -> CachedLinkPreview? = { _, _ -> null },
     loadAudioMetadata: suspend (String, Long?) -> AudioMetadata? = { _, _ -> null },
-    cachedAudioMetadata: (String) -> CachedAudioMetadata? = { null },
+    cachedAudioMetadata: (String, Long?) -> CachedAudioMetadata? = { _, _ -> null },
     audioPlaybackState: AudioPlaybackState = AudioPlaybackState(),
     audioWaveforms: Map<String, AudioWaveform> = emptyMap(),
     audioCacheStatuses: Map<String, AudioCacheStatus> = emptyMap(),
@@ -1959,7 +1959,7 @@ private fun MessageRow(
     canStartNewRichContentWork: Boolean,
     cachedPreview: (String, Long?) -> CachedLinkPreview?,
     loadAudioMetadata: suspend (String, Long?) -> AudioMetadata?,
-    cachedAudioMetadata: (String) -> CachedAudioMetadata?,
+    cachedAudioMetadata: (String, Long?) -> CachedAudioMetadata?,
     audioPlaybackState: AudioPlaybackState,
     audioWaveforms: Map<String, AudioWaveform>,
     audioCacheStatuses: Map<String, AudioCacheStatus>,
@@ -2101,9 +2101,9 @@ private fun MessageRow(
         remember(msg.id, msg.text, showLinkPreviews) {
             if (showLinkPreviews) extensionlessAudioCandidates(msg.text).filter { paletteLinkTarget(it) == null } else emptyList()
         }
-    var headAudio by remember(msg.id, headCandidates) {
+    var headAudio by remember(msg.id, headCandidates, networkId) {
         mutableStateOf(
-            headCandidates.mapNotNull { cachedAudioMetadata(it)?.metadata?.toAttachment() },
+            headCandidates.mapNotNull { cachedAudioMetadata(it, networkId)?.metadata?.toAttachment() },
         )
     }
     val latestCachedAudioMetadata by rememberUpdatedState(cachedAudioMetadata)
@@ -2115,7 +2115,7 @@ private fun MessageRow(
             headCandidates
                 .take(8)
                 .mapNotNull { url ->
-                    val cached = latestCachedAudioMetadata(url)
+                    val cached = latestCachedAudioMetadata(url, networkId)
                     if (cached != null) {
                         cached.metadata
                     } else {

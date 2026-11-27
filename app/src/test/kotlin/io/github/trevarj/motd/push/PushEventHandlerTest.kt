@@ -108,6 +108,16 @@ class PushEventHandlerTest {
     }
 
     @Test
+    fun mapToEvent_defers_encrypted_wire_frames_to_the_socket() {
+        for (body in listOf("AGE IDENT identity", "AGE CHAT envelope", "+AGM envelope", "\u0001ACTION +AGM envelope\u0001")) {
+            val msg = IrcMessage.parse(":alice!a@h PRIVMSG #chan :$body")
+            assertNull(PushEventHandler.mapToEvent(msg))
+        }
+        val plain = IrcMessage.parse(":alice!a@h PRIVMSG #chan :AGE is available")
+        assertEquals("AGE is available", (PushEventHandler.mapToEvent(plain) as IrcEvent.ChatMessage).text)
+    }
+
+    @Test
     fun mapToEvent_ctcp_action() {
         val msg = IrcMessage.parse(":bob!b@h PRIVMSG #chan :ACTION waves")
         val ev = PushEventHandler.mapToEvent(msg) as IrcEvent.ChatMessage

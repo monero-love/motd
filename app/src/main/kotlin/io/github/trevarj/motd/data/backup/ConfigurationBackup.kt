@@ -379,7 +379,6 @@ class ConfigurationBackupRepositoryImpl
                     current
                         .asSequence()
                         .filter { it.id !in importedIds }
-                        .filter { it.parentId == null || it.parentId !in importedIds }
                         .forEach { db.networkDao().deleteLocalTree(it.id) }
                 }
                 idMap

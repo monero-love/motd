@@ -43,6 +43,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import java.io.DataInputStream
 import java.io.IOException
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.ServerSocket
@@ -318,7 +319,7 @@ class NetworkMediaHttpTest {
             SocksProxy(server.port).use { socks ->
                 val repository =
                     AudioMetadataRepositoryImpl(
-                        routeProvider = { id -> route(id, proxy = socks.proxy, pin = PinningTrustManager.sha256Hex(certificate)) },
+                        mediaHttp = NetworkMediaHttp({ id -> route(id, proxy = socks.proxy, pin = PinningTrustManager.sha256Hex(certificate)) }),
                         applicationScope = backgroundScope,
                         ioDispatcher = dispatcher,
                     )
@@ -333,6 +334,50 @@ class NetworkMediaHttpTest {
                 assertEquals(1, releases.get())
             }
         }
+
+    @Test
+    fun `audio discovery rejects a private redirect and separates cached metadata by network`() =
+        runTest(dispatcher) {
+            val certificate = enableTls()
+            SocksProxy(server.port).use { socks ->
+                val repository =
+                    AudioMetadataRepositoryImpl(
+                        NetworkMediaHttp({ id -> route(id, proxy = socks.proxy, pin = PinningTrustManager.sha256Hex(certificate)) }),
+                        backgroundScope,
+                        dispatcher,
+                    )
+                val url = "https://media-test.invalid:${server.port}/audio"
+                server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", "https://127.0.0.1/audio"))
+                server.enqueue(MockResponse().setHeader("Content-Type", "audio/ogg").setHeader("Content-Length", "32"))
+
+                assertNull(repository.metadata(url, 7))
+                assertNull(repository.cached(url, 8))
+                assertEquals(32L, repository.metadata(url, 8)?.sizeBytes)
+                assertEquals(2, server.requestCount)
+                assertEquals(2, releases.get())
+            }
+        }
+
+    @Test
+    fun `the transport refuses private addresses returned by the connection DNS resolver`() {
+        val route = route(7)
+        val lookups = mutableListOf<String>()
+        val transport =
+            mediaHttpTransport(5_000).forMediaRoute(route, enforceDestinationPolicy = true) { host ->
+                lookups.add(host)
+                listOf(InetAddress.getLoopbackAddress())
+            }
+        val request =
+            Request
+                .Builder()
+                .url("https://media-test.invalid/audio")
+                .head()
+                .build()
+        assertThrows(PrivateMediaDestinationException::class.java) {
+            transport.newMediaCall(route, request).execute().close()
+        }
+        assertEquals(listOf("media-test.invalid"), lookups)
+    }
 
     @Test
     fun `HTTPS redirects cannot downgrade enter private addresses or borrow the original hosts pin`() {

@@ -2,6 +2,7 @@ package io.github.trevarj.motd.push
 
 import io.github.trevarj.motd.diagnostics.DiagnosticLogger
 import io.github.trevarj.motd.irc.client.EventMapper
+import io.github.trevarj.motd.irc.crypto.isEncryptedChatWireText
 import io.github.trevarj.motd.irc.event.IrcEvent
 import io.github.trevarj.motd.irc.proto.IrcMessage
 import io.github.trevarj.motd.irc.proto.IrcParseException
@@ -101,6 +102,11 @@ class PushEventHandler(
         fun mapToEvent(msg: IrcMessage): IrcEvent? {
             val command = msg.command.uppercase()
             if (command !in PUSH_COMMANDS) return null
+            if ((command == "PRIVMSG" || command == "NOTICE") &&
+                msg.params.getOrNull(1)?.let(::isEncryptedChatWireText) == true
+            ) {
+                return null
+            }
             return EventMapper(
                 selfNick = { "" },
                 isupport = { Isupport() },

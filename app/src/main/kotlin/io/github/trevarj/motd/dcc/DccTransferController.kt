@@ -424,29 +424,27 @@ class DccTransferControllerImpl
                     )
                 }
                 val proxy = proxyFor(network, transferId)
-                val socket = withContext(Dispatchers.IO) { openConnectedSocket(address, snapshot.port, proxy) }
-                val inputSocket =
-                    if (snapshot.protocol == DccTransferProtocol.SSEND) {
-                        (trustAllSslFactory().createSocket(socket, address.hostAddress, snapshot.port, true) as SSLSocket)
-                            .apply {
-                                useClientMode = true
-                                startHandshake()
-                            }
-                    } else {
-                        socket
-                    }
-                withDccSocket(inputSocket) { active ->
-                    active.soTimeout = READ_TIMEOUT_MS
-                    context.contentResolver.openOutputStream(destinationUri, "wt").use { output ->
-                        requireNotNull(output) { "Unable to open destination" }
-                        receiveBytes(
-                            transferId = transferId,
-                            input = active.getInputStream(),
-                            output = output,
-                            ack = active.getOutputStream(),
-                            expectedBytes = snapshot.sizeBytes,
-                            maxBytes = maxBytes,
-                        )
+                withContext(Dispatchers.IO) {
+                    val socket = if (proxy != null) Socket(proxy) else Socket()
+                    val factory = if (snapshot.protocol == DccTransferProtocol.SSEND) trustAllSslFactory() else null
+                    withDccReceiveSocket(
+                        socket,
+                        InetSocketAddress(address, snapshot.port),
+                        CONNECT_TIMEOUT_MS,
+                        READ_TIMEOUT_MS,
+                        factory,
+                    ) { active ->
+                        context.contentResolver.openOutputStream(destinationUri, "wt").use { output ->
+                            requireNotNull(output) { "Unable to open destination" }
+                            receiveBytes(
+                                transferId = transferId,
+                                input = active.getInputStream(),
+                                output = output,
+                                ack = active.getOutputStream(),
+                                expectedBytes = snapshot.sizeBytes,
+                                maxBytes = maxBytes,
+                            )
+                        }
                     }
                 }
                 transitions(transferId) { transfer, now ->
@@ -664,18 +662,6 @@ class DccTransferControllerImpl
 
         private fun usesProxy(network: NetworkEntity): Boolean = network.obfsMode != null && network.obfsMode != ObfsMode.NONE
 
-        private fun openConnectedSocket(
-            address: InetAddress,
-            port: Int,
-            proxy: Proxy?,
-        ): Socket {
-            require(port in 1..65535) { "Passive DCC offers need reverse mode, which is not available for receive yet" }
-            val socket = if (proxy != null) Socket(proxy) else Socket()
-            return socket.apply {
-                connect(InetSocketAddress(address, port), CONNECT_TIMEOUT_MS)
-            }
-        }
-
         private fun queryMeta(uri: Uri): FileMeta {
             val resolver = context.contentResolver
             resolver
@@ -747,6 +733,31 @@ class DccTransferControllerImpl
                         override fun getAcceptedIssuers(): Array<java.security.cert.X509Certificate> = emptyArray()
                     }
                 SSLContext.getInstance("TLS").apply { init(null, arrayOf(trustAll), null) }.socketFactory
+            }
+        }
+    }
+
+internal suspend fun <R> withDccReceiveSocket(
+    socket: Socket,
+    endpoint: InetSocketAddress,
+    connectTimeoutMs: Int,
+    readTimeoutMs: Int,
+    sslFactory: SSLSocketFactory?,
+    block: suspend (Socket) -> R,
+): R =
+    withDccSocket(socket) { raw ->
+        require(endpoint.port in 1..65535) { "Passive DCC offers need reverse mode, which is not available for receive yet" }
+        raw.connect(endpoint, connectTimeoutMs)
+        raw.soTimeout = readTimeoutMs
+        if (sslFactory == null) {
+            block(raw)
+        } else {
+            val tls = sslFactory.createSocket(raw, endpoint.hostString, endpoint.port, true) as SSLSocket
+            tls.use {
+                it.soTimeout = readTimeoutMs
+                it.useClientMode = true
+                it.startHandshake()
+                block(it)
             }
         }
     }

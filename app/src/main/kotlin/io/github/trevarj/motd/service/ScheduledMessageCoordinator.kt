@@ -15,6 +15,7 @@ import dagger.hilt.android.AndroidEntryPoint
 import dagger.hilt.android.qualifiers.ApplicationContext
 import io.github.trevarj.motd.data.db.MotdDatabase
 import io.github.trevarj.motd.data.db.SCHEDULE_OVERDUE_MS
+import io.github.trevarj.motd.data.db.ScheduledMessageDao
 import io.github.trevarj.motd.data.db.ScheduledMessageEntity
 import io.github.trevarj.motd.data.db.ScheduledMessageState
 import io.github.trevarj.motd.di.AppClock
@@ -76,6 +77,7 @@ class ScheduledMessageCoordinator
         private val dao = db.scheduledMessageDao()
         private val changes = Channel<Unit>(Channel.CONFLATED)
         private val dispatchLock = Mutex()
+        private val outcomes = ScheduledDispatchOutcomes(dao)
         private val wakes = ScheduledWakeup(context, diagnostics)
         private val recoveryLock = Mutex()
         private val timedWakeLock = Mutex()
@@ -98,6 +100,7 @@ class ScheduledMessageCoordinator
                     val nextCheck =
                         try {
                             recoverInterrupted()
+                            dispatchLock.withLock { outcomes.flush() }
                             dao.all().forEach { process(it) }
                             planNextCheck()
                         } catch (cancelled: CancellationException) {
@@ -207,26 +210,17 @@ class ScheduledMessageCoordinator
             } catch (error: Exception) {
                 reportScheduleError(diagnostics, "dispatch_failed", error)
             } finally {
-                if (claimed) withContext(NonCancellable) { finishDispatch(message, result) }
-            }
-        }
-
-        private suspend fun finishDispatch(
-            message: ScheduledMessageEntity,
-            result: ScheduledDispatch,
-        ) {
-            val state =
-                when (result) {
-                    ScheduledDispatch.SENT -> null
-                    ScheduledDispatch.WAITING -> ScheduledMessageState.QUEUED
-                    ScheduledDispatch.OVERDUE -> ScheduledMessageState.OVERDUE
-                    ScheduledDispatch.UNAVAILABLE -> ScheduledMessageState.UNAVAILABLE
-                    ScheduledDispatch.UNCERTAIN -> ScheduledMessageState.UNCERTAIN
+                if (claimed) {
+                    withContext(NonCancellable) {
+                        outcomes.record(message, result)
+                        try {
+                            outcomes.flush()
+                        } catch (failure: Exception) {
+                            changes.trySend(Unit)
+                            throw failure
+                        }
+                    }
                 }
-            if (state == null) {
-                dao.remove(message.id, message.revision, ScheduledMessageState.SENDING)
-            } else {
-                dao.transition(message.id, message.revision, ScheduledMessageState.SENDING, state)
             }
         }
 
@@ -267,6 +261,47 @@ class ScheduledMessageCoordinator
             }
         }
     }
+
+/** Owned by the dispatch lock. Retrying a database write never repeats the network send. */
+internal class ScheduledDispatchOutcomes(
+    private val dao: ScheduledMessageDao,
+) {
+    private data class Outcome(
+        val message: ScheduledMessageEntity,
+        val result: ScheduledDispatch,
+    )
+
+    private val pending = LinkedHashMap<Long, Outcome>()
+
+    fun record(
+        message: ScheduledMessageEntity,
+        result: ScheduledDispatch,
+    ) {
+        pending[message.id] = Outcome(message, result)
+    }
+
+    suspend fun flush() {
+        val entries = pending.values.iterator()
+        while (entries.hasNext()) {
+            val (message, result) = entries.next()
+            val state =
+                when (result) {
+                    ScheduledDispatch.SENT -> null
+                    ScheduledDispatch.WAITING -> ScheduledMessageState.QUEUED
+                    ScheduledDispatch.OVERDUE -> ScheduledMessageState.OVERDUE
+                    ScheduledDispatch.UNAVAILABLE -> ScheduledMessageState.UNAVAILABLE
+                    ScheduledDispatch.UNCERTAIN -> ScheduledMessageState.UNCERTAIN
+                }
+
+            if (state == null) {
+                dao.remove(message.id, message.revision, ScheduledMessageState.SENDING)
+            } else {
+                dao.transition(message.id, message.revision, ScheduledMessageState.SENDING, state)
+            }
+            entries.remove()
+        }
+    }
+}
 
 internal class ScheduledWakeup(
     context: Context,

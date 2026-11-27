@@ -62,8 +62,9 @@ the destination has links enabled. An absent appearance object also preserves lo
 
 `MERGE` updates matching networks in place and keeps local-only networks.
 `REPLACE` updates matching networks in place, adds missing networks, and deletes
-local-only network trees with their local history through existing Room
-cascades.
+local-only networks and their local history through Room cascades. This
+includes an omitted bouncer child whose parent appears in the backup. Matching
+children retain their local history.
 
 Importing general settings replaces per-fool overrides, including for retained fools. Older backups
 without per-fool preferences reset them to inherited visibility with both notification permissions

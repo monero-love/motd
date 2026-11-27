@@ -220,8 +220,11 @@ change MOTD's arm64-only requirement.
    Pending login/moderation/verification gets status text, never a fake badge.
 8. Keep README Install, this runbook, the docs index, and the installation page
    consistent. Build the static site with
-   `OUT=$(mktemp -d /tmp/motd-store-site.XXXXXX); nix develop -c bash site/build.sh "$OUT"`;
-   inspect 1280px/360px layouts, local badges, anchors, all new destinations and
+   `OUT=$(mktemp -d /tmp/motd-store-site.XXXXXX); nix develop -c bash site/build.sh "$OUT"`.
+   The builder accepts a new or empty directory and replaces output from a prior
+   build that contains its `.motd-generated-site` marker. Use a fresh output
+   directory for older, unmarked builds.
+   Inspect 1280px/360px layouts, local badges, anchors, all new destinations and
    fallback instructions. Check the exact native Obtainium import on an owned
    emulator; do not install arm64-only MOTD on an x86 emulator or reset another device.
 9. Before an authorized publication commit, inspect only the scoped public/staged

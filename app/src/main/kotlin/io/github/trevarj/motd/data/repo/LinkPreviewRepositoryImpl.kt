@@ -3,6 +3,10 @@ package io.github.trevarj.motd.data.repo
 import android.util.LruCache
 import io.github.trevarj.motd.audio.MediaRouteResolver
 import io.github.trevarj.motd.audio.NetworkMediaRoute
+import io.github.trevarj.motd.audio.PrivateMediaDestinationException
+import io.github.trevarj.motd.audio.forMediaRoute
+import io.github.trevarj.motd.audio.mediaHttpTransport
+import io.github.trevarj.motd.audio.newMediaCall
 import io.github.trevarj.motd.data.prefs.ContentPreviewPrefs
 import io.github.trevarj.motd.data.prefs.PALETTE_MAX_BYTES
 import io.github.trevarj.motd.data.prefs.PaletteException
@@ -30,9 +34,11 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.Call
+import okhttp3.Request
+import okhttp3.Response
 import java.io.IOException
 import java.io.InputStream
-import java.net.HttpURLConnection
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.URI
@@ -101,7 +107,7 @@ internal class RetryableLinkPreviewException(
     val status: Int? = null,
 ) : IOException(classification)
 
-// Declared web/text/media link preview. HttpURLConnection GET, 5s connect/read timeouts, HTML body
+// Declared web/text/media link preview. Routed GET, 5s connect/read timeouts, HTML body
 // capped at 512 KB, text body capped at 16 KB, YouTube oEmbed capped at 16 KB, and Wikipedia
 // summaries capped at 128 KB. Definitive negative results live in a bounded process cache; retryable
 // failures do not. Concurrent callers for the same network+URL await one shared request. HTML scanning
@@ -125,6 +131,7 @@ class LinkPreviewRepositoryImpl
         private val cache = LruCache<String, Holder>(CACHE_SIZE)
         private val inFlight = ConcurrentHashMap<String, Deferred<Holder>>()
         private val fetchPermits = Semaphore(fetchPolicy.maxConcurrentFetches)
+        private val transport = mediaHttpTransport(TIMEOUT_MS.toLong())
 
         override fun cachedPreview(
             url: String,
@@ -219,14 +226,11 @@ class LinkPreviewRepositoryImpl
             route: NetworkMediaRoute,
         ): LinkPreview? =
             suspendCancellableCoroutine { continuation ->
-                val connection = AtomicReference<HttpURLConnection?>()
+                val connection = PreviewExchange { continuation.isActive }
                 val worker = AtomicReference<Job?>()
                 continuation.invokeOnCancellation {
-                    // HttpURLConnection reads do not reliably honor interruption. Detach the caller
-                    // immediately, close asynchronously because disconnect itself may block, and bound
-                    // any reluctant worker by the existing five-second socket timeout.
                     worker.get()?.cancel()
-                    connection.get()?.let { conn -> applicationScope.launch(ioDispatcher) { conn.disconnect() } }
+                    connection.cancel()
                 }
                 val job =
                     applicationScope.launch(ioDispatcher) {
@@ -271,7 +275,7 @@ class LinkPreviewRepositoryImpl
                 worker.set(job)
                 if (!continuation.isActive) {
                     job.cancel()
-                    connection.get()?.let { conn -> applicationScope.launch(ioDispatcher) { conn.disconnect() } }
+                    connection.cancel()
                 }
             }
 
@@ -279,7 +283,7 @@ class LinkPreviewRepositoryImpl
             originalUrl: String,
             target: PaletteLinkTarget,
             route: NetworkMediaRoute,
-            connection: AtomicReference<HttpURLConnection?>,
+            connection: PreviewExchange,
         ): LinkPreview? =
             request(target.fetchUrl, JSON_ACCEPT, route, connection, exactDestination = target.fetchUrl.takeIf { target.community }) { conn ->
                 if (!hasSupportedContentEncoding(conn)) return@request null
@@ -305,10 +309,10 @@ class LinkPreviewRepositoryImpl
             videoUrl: String,
             oEmbedUrl: String,
             route: NetworkMediaRoute,
-            connection: AtomicReference<HttpURLConnection?>,
+            connection: PreviewExchange,
         ): LinkPreview? =
             request(oEmbedUrl, JSON_ACCEPT, route, connection) { conn ->
-                val contentType = conn.getHeaderField("Content-Type")
+                val contentType = conn.header("Content-Type")
                 if (mediaType(contentType) != "application/json" || !hasSupportedContentEncoding(conn)) {
                     return@request null
                 }
@@ -319,10 +323,10 @@ class LinkPreviewRepositoryImpl
             articleUrl: String,
             summaryUrl: String,
             route: NetworkMediaRoute,
-            connection: AtomicReference<HttpURLConnection?>,
+            connection: PreviewExchange,
         ): LinkPreview? =
             request(summaryUrl, JSON_ACCEPT, route, connection) { conn ->
-                val contentType = conn.getHeaderField("Content-Type")
+                val contentType = conn.header("Content-Type")
                 if (contentType?.substringBefore(';')?.trim()?.equals("application/json", ignoreCase = true) != true ||
                     !hasSupportedContentEncoding(conn)
                 ) {
@@ -335,19 +339,19 @@ class LinkPreviewRepositoryImpl
         private fun fetchGenericPreview(
             url: String,
             route: NetworkMediaRoute,
-            connection: AtomicReference<HttpURLConnection?>,
+            connection: PreviewExchange,
         ): LinkPreview? =
             request(url, GENERIC_ACCEPT, route, connection) { conn ->
                 if (!hasSupportedContentEncoding(conn)) return@request null
-                val contentType = conn.getHeaderField("Content-Type")
-                val finalUrl = conn.url.toString()
+                val contentType = conn.header("Content-Type")
+                val finalUrl = conn.request.url.toString()
                 if (mediaType(contentType).startsWith("image/")) {
                     return@request LinkPreview(
                         url = finalUrl,
                         title = textTitle(finalUrl),
                         description = contentType?.substringBefore(';')?.trim(),
                         imageUrl = finalUrl,
-                        siteName = conn.url.host,
+                        siteName = conn.request.url.host,
                         kind = LinkPreviewKind.WEB,
                     )
                 }
@@ -393,69 +397,85 @@ class LinkPreviewRepositoryImpl
             url: String,
             accept: String,
             route: NetworkMediaRoute,
-            connection: AtomicReference<HttpURLConnection?>,
+            connection: PreviewExchange,
             exactDestination: String? = null,
-            read: (HttpURLConnection) -> T?,
+            read: (Response) -> T?,
         ): T? {
             var current = url
             var redirects = 0
+            val routedTransport = transport.forMediaRoute(route, fetchPolicy.enforceDestinationPolicy)
             while (true) {
                 if (exactDestination != null && current != exactDestination) return null
                 val parsed = runCatching { URL(current) }.getOrNull() ?: return null
-                // Validate every hop. Proxy routes never resolve target hostnames locally.
-                if (fetchPolicy.enforceDestinationPolicy &&
-                    !validateDestination(parsed, resolveDns = route.proxy == null)
-                ) {
-                    return null
-                }
-                // The route can attach a Basic SASL header; previews are always opened
-                // unauthenticated so credentials can never travel to an arbitrary host.
-                val conn =
-                    route.open(current).apply {
-                        requestMethod = "GET"
-                        connectTimeout = TIMEOUT_MS
-                        readTimeout = TIMEOUT_MS
-                        instanceFollowRedirects = false
-                        setRequestProperty("Accept", accept)
-                        setRequestProperty("Accept-Encoding", "identity")
-                        setRequestProperty("User-Agent", USER_AGENT)
-                    }
-                connection.set(conn)
-                val next: String
+                // Literal policy applies to every hop. The transport checks the DNS addresses it
+                // will actually dial for direct connections, and leaves proxy DNS on the proxy.
+                if (fetchPolicy.enforceDestinationPolicy && !validateDestination(parsed, resolveDns = false)) return null
+                val request =
+                    Request
+                        .Builder()
+                        .url(current)
+                        .header("Accept", accept)
+                        .header("Accept-Encoding", "identity")
+                        .header("User-Agent", USER_AGENT)
+                        .build()
+                val call = routedTransport.newMediaCall(route, request)
+                connection.attach(call)
                 try {
-                    conn.connect()
-                    val code = conn.responseCode
-                    when {
-                        code in 200..299 -> {
-                            return read(conn)
-                        }
+                    call.execute().use { response ->
+                        val code = response.code
+                        when {
+                            code in 200..299 -> {
+                                return read(response)
+                            }
 
-                        code in REDIRECT_CODES -> {
-                            val location = conn.getHeaderField("Location") ?: return null
-                            next = runCatching { URL(parsed, location).toString() }.getOrNull() ?: return null
-                        }
+                            code in REDIRECT_CODES -> {
+                                val location = response.header("Location") ?: return null
+                                current = runCatching { URL(parsed, location).toString() }.getOrNull() ?: return null
+                            }
 
-                        code == 404 || code == 410 || code in PERMANENT_HTTP_CODES -> {
-                            return null
-                        }
+                            code == 404 || code == 410 || code in PERMANENT_HTTP_CODES -> {
+                                return null
+                            }
 
-                        else -> {
-                            throw RetryableLinkPreviewException("http_status", code)
+                            else -> {
+                                throw RetryableLinkPreviewException("http_status", code)
+                            }
                         }
                     }
+                } catch (_: PrivateMediaDestinationException) {
+                    return null
+                } catch (_: java.net.UnknownHostException) {
+                    throw RetryableLinkPreviewException("dns")
                 } finally {
-                    connection.compareAndSet(conn, null)
-                    conn.disconnect()
+                    connection.detach(call)
                 }
                 if (++redirects > fetchPolicy.maxRedirects) return null
-                current = next
             }
         }
 
-        private fun HttpURLConnection.readCappedBody(max: Int): ByteArray {
-            val stream = inputStream
-            return (if (getHeaderField("Content-Encoding").equals("gzip", ignoreCase = true)) GZIPInputStream(stream) else stream)
+        private fun Response.readCappedBody(max: Int): ByteArray {
+            val stream = body.byteStream()
+            return (if (header("Content-Encoding").equals("gzip", ignoreCase = true)) GZIPInputStream(stream) else stream)
                 .use { it.readCappedBytes(max) }
+        }
+
+        private class PreviewExchange(
+            private val isActive: () -> Boolean,
+        ) {
+            private val activeCall = AtomicReference<Call?>()
+
+            fun attach(call: Call) {
+                activeCall.set(call)
+                if (!isActive()) call.cancel()
+            }
+
+            fun detach(call: Call) {
+                activeCall.compareAndSet(call, null)
+            }
+
+            fun cancel() {
+                activeCall.get()?.cancel()
+            }
         }
 
         private fun InputStream.readCappedBytes(max: Int): ByteArray {
@@ -471,10 +491,10 @@ class LinkPreviewRepositoryImpl
             return out.copyOf(total)
         }
 
-        private fun hasSupportedContentEncoding(connection: HttpURLConnection): Boolean =
-            connection.getHeaderField("Content-Encoding").isNullOrBlank() ||
-                connection.getHeaderField("Content-Encoding").equals("identity", ignoreCase = true) ||
-                connection.getHeaderField("Content-Encoding").equals("gzip", ignoreCase = true)
+        private fun hasSupportedContentEncoding(connection: Response): Boolean =
+            connection.header("Content-Encoding").isNullOrBlank() ||
+                connection.header("Content-Encoding").equals("identity", ignoreCase = true) ||
+                connection.header("Content-Encoding").equals("gzip", ignoreCase = true)
 
         companion object {
             private const val CACHE_SIZE = 256

@@ -1,18 +1,18 @@
 package io.github.trevarj.motd.audio
 
+import android.os.SystemClock
 import android.util.LruCache
 import io.github.trevarj.motd.di.ApplicationScope
 import io.github.trevarj.motd.di.IoDispatcher
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.withContext
-import java.net.HttpURLConnection
+import okhttp3.Request
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -21,7 +21,10 @@ data class CachedAudioMetadata(
 )
 
 interface AudioMetadataRepository {
-    fun cached(url: String): CachedAudioMetadata? = null
+    fun cached(
+        url: String,
+        networkId: Long?,
+    ): CachedAudioMetadata? = null
 
     suspend fun metadata(
         url: String,
@@ -33,40 +36,46 @@ interface AudioMetadataRepository {
 class AudioMetadataRepositoryImpl
     @Inject
     constructor(
-        private val routeProvider: MediaRouteResolver,
+        private val mediaHttp: NetworkMediaHttp,
         @ApplicationScope private val applicationScope: CoroutineScope,
         @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
     ) : AudioMetadataRepository {
-        private val cache = LruCache<String, Holder>(CACHE_SIZE)
-        private val inFlight = ConcurrentHashMap<String, Deferred<Holder>>()
+        private val cache = LruCache<CacheKey, Holder>(CACHE_SIZE)
+        private val inFlight = ConcurrentHashMap<CacheKey, Deferred<Holder>>()
 
-        override fun cached(url: String): CachedAudioMetadata? = synchronized(cache) { cache.get(url)?.let { CachedAudioMetadata(it.value) } }
+        override fun cached(
+            url: String,
+            networkId: Long?,
+        ): CachedAudioMetadata? =
+            synchronized(cache) {
+                cache
+                    .get(CacheKey(networkId, url))
+                    ?.takeIf { it.value != null || SystemClock.elapsedRealtime() < it.expiresAt }
+                    ?.let { CachedAudioMetadata(it.value) }
+            }
 
         override suspend fun metadata(
             url: String,
             networkId: Long?,
         ): AudioMetadata? {
-            cached(url)?.let { return it.metadata }
-            return sharedFetch(url, networkId).await().value
+            if (networkId == null || !isExtensionlessHttpsAudioCandidate(url)) return null
+            cached(url, networkId)?.let { return it.metadata }
+            return sharedFetch(CacheKey(networkId, url)).await().value
         }
 
-        private fun sharedFetch(
-            url: String,
-            networkId: Long?,
-        ): Deferred<Holder> {
-            val key = "$networkId|$url"
+        private fun sharedFetch(key: CacheKey): Deferred<Holder> {
             val created =
-                applicationScope.async(ioDispatcher) {
+                applicationScope.async(ioDispatcher, start = CoroutineStart.LAZY) {
                     val result =
                         try {
-                            head(url, networkId)
+                            head(key)
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (_: Exception) {
                             null
                         }
-                    Holder(result).also { holder ->
-                        synchronized(cache) { cache.put(url, holder) }
+                    Holder(result, SystemClock.elapsedRealtime() + NEGATIVE_CACHE_MS).also { holder ->
+                        synchronized(cache) { cache.put(key, holder) }
                     }
                 }
             val existing = inFlight.putIfAbsent(key, created)
@@ -78,64 +87,48 @@ class AudioMetadataRepositoryImpl
             return created
         }
 
-        private suspend fun head(
-            url: String,
-            networkId: Long?,
-        ): AudioMetadata? =
-            withContext(ioDispatcher) {
-                if (!isExtensionlessHttpsAudioCandidate(url)) return@withContext null
-                val route = networkId?.let { routeProvider.routeForNetwork(it) } ?: return@withContext null
-                route.useAndClose { mediaRoute ->
-                    if (mediaRoute.proxyError != null) return@useAndClose null
-                    val connection =
-                        mediaRoute.open(url).apply {
-                            requestMethod = "HEAD"
-                            instanceFollowRedirects = true
-                            useCaches = false
-                            connectTimeout = TIMEOUT_MS
-                            readTimeout = TIMEOUT_MS
-                            setRequestProperty("Accept", "audio/*")
-                            setRequestProperty("User-Agent", USER_AGENT)
-                        }
-                    try {
-                        currentCoroutineContext().ensureActive()
-                        val code = connection.responseCode
-                        if (code !in 200..299) return@useAndClose null
-                        val mime =
-                            connection
-                                .getHeaderField("Content-Type")
-                                ?.substringBefore(';')
-                                ?.trim()
-                                ?.lowercase()
-                        if (mime?.startsWith("audio/") != true) return@useAndClose null
-                        AudioMetadata(
-                            url = connection.url.toString(),
-                            mimeType = mime,
-                            sizeBytes =
-                                connection
-                                    .getHeaderFieldLong("Content-Length", -1L)
-                                    .takeIf { it >= 0 },
-                        )
-                    } finally {
-                        connection.disconnect()
-                    }
-                }
+        private fun head(key: CacheKey): AudioMetadata? {
+            val request =
+                Request
+                    .Builder()
+                    .url(key.url)
+                    .head()
+                    .header("Accept", "audio/*")
+                    .header("User-Agent", USER_AGENT)
+                    .build()
+            val call = mediaHttp.callFactory(key.networkId).newCall(request)
+            call.timeout().timeout(TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            return call.execute().use { response ->
+                if (!response.isSuccessful) return@use null
+                val mime =
+                    response
+                        .header("Content-Type")
+                        ?.substringBefore(';')
+                        ?.trim()
+                        ?.lowercase()
+                if (mime?.startsWith("audio/") != true) return@use null
+                AudioMetadata(
+                    url = response.request.url.toString(),
+                    mimeType = mime,
+                    sizeBytes = response.header("Content-Length")?.toLongOrNull()?.takeIf { it >= 0 },
+                )
             }
+        }
 
-        private inline fun <T> NetworkMediaRoute.useAndClose(block: (NetworkMediaRoute) -> T): T =
-            try {
-                block(this)
-            } finally {
-                close()
-            }
+        private data class CacheKey(
+            val networkId: Long?,
+            val url: String,
+        )
 
         private class Holder(
             val value: AudioMetadata?,
+            val expiresAt: Long,
         )
 
         private companion object {
             const val CACHE_SIZE = 256
-            const val TIMEOUT_MS = 5_000
+            const val TIMEOUT_MS = 5_000L
+            const val NEGATIVE_CACHE_MS = 30_000L
             const val USER_AGENT = "motd-Android (https://github.com/trevarj/motd)"
         }
     }

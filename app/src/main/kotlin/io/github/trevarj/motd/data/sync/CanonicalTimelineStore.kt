@@ -15,6 +15,7 @@ import io.github.trevarj.motd.data.db.TimeProvenance
 import io.github.trevarj.motd.data.db.TimelineEventEntity
 import io.github.trevarj.motd.data.db.TimelineEventId
 import io.github.trevarj.motd.diagnostics.DiagnosticLogger
+import io.github.trevarj.motd.irc.crypto.isEncryptedChatWireText
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.UUID
@@ -838,6 +839,9 @@ class CanonicalTimelineStore
             selfAttributionAuthoritative: Boolean = false,
         ): TimelineEventEntity {
             val authoritative = provenance == TimeProvenance.SERVER_TAG
+            val replaceEncryptedWire =
+                incoming.encrypted && existing.msgid != null && existing.msgid == incoming.msgid &&
+                    isEncryptedChatWireText(existing.ircFormattedText ?: existing.text)
             val notification =
                 if (!existing.notificationEligibilityResolved && incoming.notificationEligibilityResolved) incoming else existing
             val redaction =
@@ -855,18 +859,18 @@ class CanonicalTimelineStore
                 sender = if (authoritative && incoming.sender.isNotEmpty()) incoming.sender else existing.sender,
                 normalizedActor = if (authoritative) incoming.normalizedActor else existing.normalizedActor,
                 senderAccount = existing.senderAccount ?: incoming.senderAccount,
-                kind = redaction?.kind ?: existing.kind,
+                kind = redaction?.kind ?: if (replaceEncryptedWire) incoming.kind else existing.kind,
                 text =
                     when {
                         redaction != null -> redaction.text
-                        existing.pendingLabel != null -> incoming.text
+                        replaceEncryptedWire || existing.pendingLabel != null -> incoming.text
                         authoritative && !existing.serverTimeAuthoritative -> incoming.text
                         else -> existing.text
                     },
                 ircFormattedText =
                     when {
                         redaction != null -> null
-                        existing.pendingLabel != null -> incoming.ircFormattedText
+                        replaceEncryptedWire || existing.pendingLabel != null -> incoming.ircFormattedText
                         authoritative && !existing.serverTimeAuthoritative -> incoming.ircFormattedText
                         else -> existing.ircFormattedText
                     },

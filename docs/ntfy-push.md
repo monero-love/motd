@@ -36,6 +36,11 @@ Soju uses Web Push for direct messages and channel highlights. Ordinary channel 
 through CHATHISTORY when motd returns to the foreground. Foregrounding always reconnects first, runs
 catch-up, and keeps the socket available while you are using the app.
 
+Messages using Secure Chat (`+AGE` or `+AGM`) require IRC-side decryption. A
+UnifiedPush delivery by itself does not show those messages or raise a chat
+notification for them. For live Secure Chat delivery in the background,
+choose **Persistent connection** under **Settings → Message delivery**.
+
 The status card distinguishes endpoint setup, server verification, active delivery, partial socket
 fallback, and actionable errors. **Retry** re-runs endpoint registration without discarding your
 delivery-mode choice. If more than one distributor is installed, choose one explicitly; **Change

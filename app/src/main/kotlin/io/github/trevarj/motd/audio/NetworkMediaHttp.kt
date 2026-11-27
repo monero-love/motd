@@ -53,15 +53,7 @@ class NetworkMediaHttp
         private val fetchPolicy: LinkPreviewFetchPolicy = LinkPreviewFetchPolicy(),
     ) {
         private val exchanges = ConcurrentHashMap<Call, RoutedExchange>()
-        private val transport =
-            OkHttpClient
-                .Builder()
-                .followRedirects(false)
-                .followSslRedirects(false)
-                .retryOnConnectionFailure(false)
-                .connectTimeout(15, TimeUnit.SECONDS)
-                .readTimeout(15, TimeUnit.SECONDS)
-                .build()
+        private val transport = mediaHttpTransport(15_000)
 
         val client: OkHttpClient =
             OkHttpClient
@@ -104,24 +96,8 @@ class NetworkMediaHttp
                     }
                 route.proxyError?.let { throw IOException(it) }
                 if (route.networkId != networkId) throw IOException("Media route belongs to another network")
-                // Never reuse an idle connection from another network or an earlier tunnel lease.
-                val routeTransport =
-                    transport
-                        .newBuilder()
-                        .proxy(route.proxy ?: Proxy.NO_PROXY)
-                        .connectionPool(ConnectionPool(0, 5, TimeUnit.MINUTES))
-                        .apply {
-                            if (fetchPolicy.enforceDestinationPolicy && (route.proxy == null || route.proxy.type() == Proxy.Type.DIRECT)) {
-                                dns { hostname ->
-                                    Dns.SYSTEM.lookup(hostname).also { addresses ->
-                                        if (addresses.any { LinkPreviewRepositoryImpl.isDisallowedAddress(it) }) {
-                                            throw UnknownHostException("Media destination is not public")
-                                        }
-                                    }
-                                }
-                            }
-                        }.build()
-                var request = original.withoutCredentials()
+                val routeTransport = transport.forMediaRoute(route, fetchPolicy.enforceDestinationPolicy)
+                var request = original
                 var redirects = 0
                 while (true) {
                     val url = request.url.toUrl()
@@ -130,19 +106,7 @@ class NetworkMediaHttp
                     if (fetchPolicy.enforceDestinationPolicy && !LinkPreviewRepositoryImpl.isAllowedDestination(url, resolveDns = false)) {
                         throw IOException("Media destination is not allowed")
                     }
-                    val trustManager = route.pinningTrustManager(url)
-                    val targetTransport =
-                        if (trustManager == null) {
-                            routeTransport
-                        } else {
-                            val socketFactory = SSLContext.getInstance("TLS").apply { init(null, arrayOf(trustManager), null) }.socketFactory
-                            routeTransport
-                                .newBuilder()
-                                .sslSocketFactory(socketFactory, trustManager)
-                                .hostnameVerifier { _, _ -> true }
-                                .build()
-                        }
-                    val call = targetTransport.newCall(request)
+                    val call = routeTransport.newMediaCall(route, request)
                     exchange.attach(call)
                     val response = call.execute()
                     if (response.code !in LinkPreviewRepositoryImpl.REDIRECT_CODES) {
@@ -157,7 +121,6 @@ class NetworkMediaHttp
                                 .newBuilder()
                                 .url(next)
                                 .build()
-                                .withoutCredentials()
                         }
                 }
             } catch (error: Exception) {
@@ -166,6 +129,55 @@ class NetworkMediaHttp
             }
         }
     }
+
+internal fun mediaHttpTransport(timeoutMs: Long): OkHttpClient =
+    OkHttpClient
+        .Builder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .retryOnConnectionFailure(false)
+        .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+        .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+        .build()
+
+internal class PrivateMediaDestinationException : UnknownHostException("Media destination is not public")
+
+internal fun OkHttpClient.forMediaRoute(
+    route: NetworkMediaRoute,
+    enforceDestinationPolicy: Boolean,
+    dns: Dns = Dns.SYSTEM,
+): OkHttpClient =
+    newBuilder()
+        .proxy(route.proxy ?: Proxy.NO_PROXY)
+        // Connection reuse would bypass DNS and could outlive the owning tunnel lease.
+        .connectionPool(ConnectionPool(0, 5, TimeUnit.MINUTES))
+        .apply {
+            if (enforceDestinationPolicy && (route.proxy == null || route.proxy.type() == Proxy.Type.DIRECT)) {
+                dns { hostname ->
+                    dns.lookup(hostname).also { addresses ->
+                        if (addresses.any(LinkPreviewRepositoryImpl::isDisallowedAddress)) throw PrivateMediaDestinationException()
+                    }
+                }
+            }
+        }.build()
+
+internal fun OkHttpClient.newMediaCall(
+    route: NetworkMediaRoute,
+    request: Request,
+): Call {
+    val trustManager = route.pinningTrustManager(request.url.toUrl())
+    val transport =
+        if (trustManager == null) {
+            this
+        } else {
+            val socketFactory = SSLContext.getInstance("TLS").apply { init(null, arrayOf(trustManager), null) }.socketFactory
+            newBuilder()
+                .sslSocketFactory(socketFactory, trustManager)
+                .hostnameVerifier { _, _ -> true }
+                .build()
+        }
+    return transport.newCall(request.withoutCredentials())
+}
 
 private fun Request.withoutCredentials(): Request =
     newBuilder()

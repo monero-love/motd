@@ -2005,6 +2005,34 @@ class ConfigurationBackupRepositoryTest {
         }
 
     @Test
+    fun replaceRemovesOmittedBouncerChildFromRetainedParent() =
+        runTest {
+            val root = secretNetwork(null).copy(role = NetworkRole.BOUNCER_ROOT)
+            val sourceDb = inMemoryDb()
+            sourceDb.networkDao().insert(root)
+            val raw = repository(sourceDb).exportToString(BackupExportMode.CREDENTIALS_EXCLUDED, nowEpochMillis = 1_000L)
+            val targetDb = inMemoryDb()
+            val rootId = targetDb.networkDao().insert(root)
+            val childId = targetDb.networkDao().insert(root.copy(role = NetworkRole.BOUNCER_CHILD, parentId = rootId, bouncerNetId = "child"))
+            val room = BufferStore(targetDb).getOrCreate(childId, "#old", "#old", BufferType.CHANNEL)
+            val backup = repository(targetDb)
+
+            assertEquals(1, backup.preview(raw, importMode = BackupImportMode.REPLACE).removedNetworks)
+            backup.import(raw, importMode = BackupImportMode.MERGE)
+            assertTrue(targetDb.networkDao().byId(childId) != null)
+            assertEquals(1, backup.import(raw, importMode = BackupImportMode.REPLACE).removedNetworks)
+            assertEquals(
+                rootId,
+                targetDb
+                    .networkDao()
+                    .allNow()
+                    .single()
+                    .id,
+            )
+            assertNull(targetDb.bufferDao().observeById(room.id))
+        }
+
+    @Test
     fun foldersRoundTripAndDeferredChannelAssignmentClaimsOnCreation() =
         runTest {
             val sourceDb = inMemoryDb()

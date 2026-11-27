@@ -1342,7 +1342,7 @@ internal fun ChatContent(
     loadPreview: suspend (String, Long?) -> io.github.trevarj.motd.data.repo.LinkPreview?,
     cachedPreview: (String, Long?) -> io.github.trevarj.motd.data.repo.CachedLinkPreview? = { _, _ -> null },
     loadAudioMetadata: suspend (String, Long?) -> AudioMetadata? = { _, _ -> null },
-    cachedAudioMetadata: (String) -> CachedAudioMetadata? = { null },
+    cachedAudioMetadata: (String, Long?) -> CachedAudioMetadata? = { _, _ -> null },
     audioPlaybackState: AudioPlaybackState = AudioPlaybackState(),
     audioWaveforms: Map<String, AudioWaveform> = emptyMap(),
     audioCacheStatuses: Map<String, AudioCacheStatus> = emptyMap(),

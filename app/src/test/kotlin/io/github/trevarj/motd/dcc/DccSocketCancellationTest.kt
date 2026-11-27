@@ -10,9 +10,12 @@ import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.util.concurrent.CountDownLatch
+import javax.net.ssl.SSLSocketFactory
 
 class DccSocketCancellationTest {
     @Test fun cancellationAfterAcceptStillClosesSocketBeforeDispatcherHandoff() =
@@ -39,6 +42,31 @@ class DccSocketCancellationTest {
                     withTimeout(2_000) { job.join() }
                     assertTrue(accepted.isClosed)
                     assertTrue(listener.isClosed)
+                }
+            }
+        }
+
+    @Test fun incomingTlsHandshakeTimesOutAndClosesSocket() =
+        runBlocking {
+            ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { listener ->
+                val receiver = Socket()
+                val handshake =
+                    launch(Dispatchers.IO) {
+                        val failure =
+                            runCatching {
+                                withDccReceiveSocket(
+                                    receiver,
+                                    listener.localSocketAddress as InetSocketAddress,
+                                    2_000,
+                                    300,
+                                    SSLSocketFactory.getDefault() as SSLSocketFactory,
+                                ) { error("Expected the TLS handshake to time out") }
+                            }.exceptionOrNull()
+                        assertTrue(failure is SocketTimeoutException)
+                    }
+                listener.accept().use {
+                    withTimeout(3_000) { handshake.join() }
+                    assertTrue(receiver.isClosed)
                 }
             }
         }

@@ -49,6 +49,14 @@ flowchart TD
 - Equal-time push-first messages follow socket order when a live copy proves
   an inversion. Reordering leaves unmatched push arrivals provisional and
   preserves the confirmed playback order and canonical message IDs.
+- UnifiedPush skips recognized `+AGE` and `+AGM` wire frames because push delivery
+  does not own the secure IRC session. A decrypted IRC observation can repair
+  an older wire-only timeline row with the same server message ID and retain
+  the existing row ID. Incomplete `+AGE` frames and invites expire after one
+  minute and are bounded per sender, room, and frame type.
+- Scheduled sends retry saving a known dispatch outcome after a transient
+  database error. That retry never writes to IRC. After a process restart,
+  a send whose outcome was never recorded is marked uncertain.
 - A labelled server rejection marks the corresponding send failed. Server feedback is
   a separate timeline event, not an echo that can replace the original message.
   `labeled-response` is usable only while `batch` is negotiated. Losing `batch`
@@ -679,8 +687,14 @@ flowchart TD
   runs them once per physical Ready connection after registration; plaintext
   configuration backups omit them because commands can contain credentials.
 - IRC TCP/TLS uses okio over `Socket`/`SSLSocket`. App-side WebSocket transport
-  uses the pinned OkHttp dependency. Link metadata and attachment uploads retain
-  their `HttpURLConnection`-based streaming implementations.
+  and anonymous media reads use the pinned OkHttp dependency. Hosted attachment
+  uploads use `HttpURLConnection`. Link previews and audio probes enforce the
+  HTTPS and private-address policy on redirects. Direct media lookups are checked
+  inside the resolver used for the connection. Proxy routes resolve hostnames on
+  the proxy. Audio metadata is cached by IRC network and URL, with a 30-second
+  expiration for failed lookups.
+- Incoming DCC SSEND applies the read timeout and socket cancellation before
+  the TLS handshake begins.
 - Hosted uploads and outgoing DCC prepare size-bounded private copies before opening
   a connection or advertising an offer. Each attempt snapshots the shared, default-on
   metadata preference; disabling it skips parsers and preserves original bytes/names
