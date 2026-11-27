@@ -3,6 +3,7 @@ package io.github.trevarj.motd.irc.crypto
 import io.github.trevarj.motd.irc.client.FakeTransport
 import io.github.trevarj.motd.irc.client.IrcClient
 import io.github.trevarj.motd.irc.client.IrcClientConfig
+import io.github.trevarj.motd.irc.crypto.age.AgeChatConfiguration
 import io.github.trevarj.motd.irc.event.IrcClientState
 import io.github.trevarj.motd.irc.event.IrcEvent
 import io.github.trevarj.motd.irc.proto.IrcMessage
@@ -66,6 +67,61 @@ class EncryptedIrcClientTest {
                     assertEquals("private query message", echo.text)
                     assertEquals("Bob", echo.target)
                     assertTrue(echo.isSelf)
+                }
+            } finally {
+                client.stop()
+                scope.cancel()
+            }
+        }
+
+    @Test
+    fun switchingFromAgeToAgmReplacesTheWireMode(): Unit =
+        runBlocking {
+            val scope = CoroutineScope(coroutineContext + SupervisorJob())
+            val wire = FakeTransport()
+            val key = Agm.decodeKey(Agm.generateKey())
+            var ageSelected = true
+            val client =
+                IrcClient(
+                    IrcClientConfig("irc.example", 6697, true, "alice", "alice", "Alice"),
+                    wire.factory(),
+                    scope,
+                    agmKeyForTarget = { key.takeIf { _ -> it == "#secure" } },
+                    ageConfiguration =
+                        AgeChatConfiguration(
+                            enabled = { ageSelected && it == "#secure" },
+                            generation = { if (ageSelected) 0L else 1L },
+                            readIdentity = { null },
+                            saveIdentity = {},
+                            readPins = { null },
+                            savePins = {},
+                        ),
+                    agmSendKeyForTarget = {
+                        if (ageSelected && it == "#secure") error("AGE selected")
+                        key.takeIf { _ -> it == "#secure" }
+                    },
+                )
+            try {
+                withTimeout(5_000) {
+                    client.start()
+                    wire.feed(":srv CAP * LS :")
+                    wire.feed(":srv 001 alice :Welcome")
+                    wire.feed(":srv 376 alice :End of MOTD")
+                    client.state.first { it is IrcClientState.Ready }
+                    assertTrue(client.sendMessage("#secure", "AGE message", null, "age-test"))
+                    assertTrue(
+                        IrcMessage
+                            .parse(wire.sent.last())
+                            .params
+                            .last()
+                            .startsWith("AGE "),
+                    )
+                    val beforeSwitch = wire.sent.size
+                    ageSelected = false
+                    assertTrue(client.sendMessage("#secure", "AGM message", null, "agm-test"))
+                    val newFrames = wire.sent.drop(beforeSwitch).map(IrcMessage::parse)
+                    assertEquals(1, newFrames.size)
+                    assertEquals("AGM message", Agm.decrypt(newFrames.single().params.last(), key, "#secure")?.text)
                 }
             } finally {
                 client.stop()

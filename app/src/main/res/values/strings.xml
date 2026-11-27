@@ -2832,6 +2832,11 @@
     <string name="scheduled_formatting_help">IRC formatting codes are shown as symbols while editing.</string>
     <string name="secure_chat_title">Secure chat</string>
     <string name="secure_chat_close">Close</string>
+    <string name="secure_chat_mode_agm">Active encryption: AES-256-GCM (+AGM)</string>
+    <string name="secure_chat_mode_age">Active encryption: +AGE</string>
+    <string name="secure_chat_mode_off">Encryption is off</string>
+    <string name="secure_chat_use_saved_agm">Use saved +AGM key</string>
+    <string name="secure_chat_encrypted_age_message">Encrypted +AGE message</string>
     <string name="secure_chat_age_description">HexDroid +AGE uses automatic keys. For a private chat, wait for your peer to enable it too, then retry any message that could not be sent.</string>
     <string name="secure_chat_age_enable">Enable +AGE</string>
     <string name="secure_chat_age_disable">Disable +AGE</string>

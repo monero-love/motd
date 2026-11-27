@@ -2136,6 +2136,12 @@ private fun MessageRow(
         remember(audioAttachments, hideInlineAudioLinks) {
             if (hideInlineAudioLinks) audioAttachments.map { it.url } else emptyList()
         }
+    val unreadableAge =
+        remember(msg.text) {
+            msg.text.startsWith("AGE CHAT ") && io.github.trevarj.motd.irc.crypto.age.AgeWire
+                .parseChat(msg.text) != null
+        }
+    val encryptedAgeLabel = if (unreadableAge) stringResource(R.string.secure_chat_encrypted_age_message) else null
     val messageText =
         remember(msg.text, audioAttachments) {
             displayTextForAudioMessage(msg.text, audioAttachments)
@@ -2143,6 +2149,8 @@ private fun MessageRow(
     val renderedMessageText =
         if (selecting) {
             msg.ircFormattedText ?: msg.text
+        } else if (encryptedAgeLabel != null) {
+            encryptedAgeLabel
         } else if (messageText == msg.text) {
             msg.ircFormattedText ?: messageText
         } else {
@@ -2315,7 +2323,7 @@ private fun MessageRow(
                         hasMention = mentionAttention,
                         highlightNick = msg.highlightNick,
                         highlightCaseMapping = msg.highlightCaseMapping,
-                        originalText = selecting || messageText == msg.text,
+                        originalText = selecting || (!unreadableAge && messageText == msg.text),
                         dimmed = dimmed,
                         senderIsFriend = senderIsFriend,
                         failed = msg.failed,

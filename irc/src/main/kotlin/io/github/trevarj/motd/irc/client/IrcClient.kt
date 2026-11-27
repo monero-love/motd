@@ -263,8 +263,9 @@ class IrcClient(
     clientVersion: String = "motd",
     private val agmKeyForTarget: ((String) -> ByteArray?)? = null,
     ageConfiguration: AgeChatConfiguration? = null,
+    agmSendKeyForTarget: ((String) -> ByteArray?)? = null,
 ) {
-    private val agm = agmKeyForTarget?.let(::AgmSession)
+    private val agm = agmKeyForTarget?.let { AgmSession(agmSendKeyForTarget, it) }
     private val age = ageConfiguration?.let(::AgeChatSession)
     private val _state = MutableStateFlow<IrcClientState>(IrcClientState.Disconnected)
     val state: StateFlow<IrcClientState> = _state.asStateFlow()

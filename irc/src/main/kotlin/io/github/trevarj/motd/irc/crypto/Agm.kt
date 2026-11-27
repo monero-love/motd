@@ -105,6 +105,7 @@ object Agm {
 
 /** An instance belongs to one IRC connection. A key read failure must stop the send. */
 internal class AgmSession(
+    private val sendKeyFor: ((String) -> ByteArray?)? = null,
     private val keyFor: (String) -> ByteArray?,
 ) {
     private val seen = LinkedHashSet<Pair<String, String>>()
@@ -118,6 +119,7 @@ internal class AgmSession(
         status: String,
     ): IrcMessage? {
         if (!message.isChat()) return message
+        val keyFor = sendKeyFor ?: keyFor
         val target = message.params.first()
         if (',' in target) {
             return message.takeIf { target.split(',').none { keyFor(rules.normalize(channelTarget(it, rules, status))) != null } }

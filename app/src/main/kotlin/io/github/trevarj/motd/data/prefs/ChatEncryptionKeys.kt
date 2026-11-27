@@ -20,34 +20,74 @@ internal class ChatEncryptionKeys(
 ) {
     private val directory = File(context.noBackupFilesDir, "secure-chat")
 
-    fun isConfigured(
+    fun selection(
         networkId: Long,
         target: String,
-    ): Boolean = synchronized(lock) { record(networkId, target).first.baseFile.exists() }
+    ): SecureChatSelection =
+        synchronized(lock) {
+            SecureChatSelection.decode(readRecord(networkId, target)) {
+                record(networkId, "$AGE_TARGET$target").first.baseFile.exists()
+            }
+        }
 
-    fun read(
+    fun readForReceive(
         networkId: Long,
         target: String,
-    ): ByteArray? = readRecord(networkId, target)?.also { require(it.size == 32) }
+    ): ByteArray? = selection(networkId, target).agmKey
 
-    fun isAgeEnabled(
+    fun readForSend(
         networkId: Long,
         target: String,
-    ): Boolean = isConfigured(networkId, "$AGE_TARGET$target")
+    ): ByteArray? {
+        val selected = selection(networkId, target)
+        return when (selected.mode) {
+            SecureChatMode.AGM -> checkNotNull(selected.agmKey)
+
+            // AGE should already have handled this send. A concurrent mode change must not send plaintext.
+            SecureChatMode.AGE -> error("AGE selected")
+
+            SecureChatMode.OFF -> null
+        }
+    }
 
     fun ageGeneration(networkId: Long): Long = ageGenerations[networkId] ?: 0L
 
-    fun setAgeEnabled(
+    fun saveAgm(
         networkId: Long,
         target: String,
-        enabled: Boolean,
+        key: ByteArray,
     ) = synchronized(lock) {
-        if (enabled) {
-            saveRecord(networkId, "$AGE_TARGET$target", byteArrayOf(1))
-        } else {
-            remove(networkId, "$AGE_TARGET$target")
+        saveSelection(networkId, target, SecureChatSelection(SecureChatMode.AGM, key))
+    }
+
+    fun selectMode(
+        networkId: Long,
+        target: String,
+        mode: SecureChatMode,
+    ) = synchronized(lock) {
+        val current = selection(networkId, target)
+        if (current.mode != mode) saveSelection(networkId, target, current.copy(mode = mode))
+    }
+
+    fun forgetAgm(
+        networkId: Long,
+        target: String,
+    ) = synchronized(lock) {
+        val current = selection(networkId, target)
+        val mode = if (current.mode == SecureChatMode.AGM) SecureChatMode.OFF else current.mode
+        saveSelection(networkId, target, SecureChatSelection(mode, null))
+    }
+
+    private fun saveSelection(
+        networkId: Long,
+        target: String,
+        selected: SecureChatSelection,
+    ) {
+        val priorMode = runCatching { selection(networkId, target).mode }.getOrNull()
+        saveRecord(networkId, target, selected.encode())
+        if (priorMode != selected.mode && (priorMode == SecureChatMode.AGE || selected.mode == SecureChatMode.AGE)) {
+            ageGenerations[networkId] = ageGeneration(networkId) + 1
         }
-        ageGenerations[networkId] = ageGeneration(networkId) + 1
     }
 
     fun readAgeIdentity(networkId: Long): ByteArray? = readRecord(networkId, AGE_IDENTITY)
@@ -85,15 +125,6 @@ internal class ChatEncryptionKeys(
             }
         }
 
-    fun save(
-        networkId: Long,
-        target: String,
-        key: ByteArray,
-    ) {
-        require(key.size == 32)
-        saveRecord(networkId, target, key)
-    }
-
     private fun saveRecord(
         networkId: Long,
         target: String,
@@ -117,15 +148,6 @@ internal class ChatEncryptionKeys(
             file.failWrite(output)
             throw error
         }
-    }
-
-    fun remove(
-        networkId: Long,
-        target: String,
-    ) = synchronized(lock) {
-        val (file, _) = record(networkId, target)
-        file.delete()
-        check(!file.baseFile.exists())
     }
 
     private fun record(

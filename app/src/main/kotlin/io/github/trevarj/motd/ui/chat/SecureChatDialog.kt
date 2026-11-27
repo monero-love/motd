@@ -24,6 +24,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import io.github.trevarj.motd.R
 import io.github.trevarj.motd.data.prefs.ChatEncryptionKeys
+import io.github.trevarj.motd.data.prefs.SecureChatMode
 import io.github.trevarj.motd.irc.crypto.Agm
 import io.github.trevarj.motd.irc.crypto.age.AgeFingerprint
 import io.github.trevarj.motd.irc.crypto.age.AgeIdentity
@@ -49,8 +50,7 @@ internal fun SecureChatDialog(
     var fingerprint by remember(networkId, target) { mutableStateOf<String?>(null) }
     var busy by remember(networkId, target) { mutableStateOf(true) }
     var error by remember(networkId, target) { mutableStateOf(false) }
-    var available by remember(networkId, target) { mutableStateOf(false) }
-    var ageEnabled by remember(networkId, target) { mutableStateOf(false) }
+    var mode by remember(networkId, target) { mutableStateOf<SecureChatMode?>(null) }
     var ageIdentity by remember(networkId, target) { mutableStateOf<String?>(null) }
     var agePeer by remember(networkId, target) { mutableStateOf<String?>(null) }
 
@@ -71,12 +71,12 @@ internal fun SecureChatDialog(
         try {
             val selection =
                 withContext(Dispatchers.IO) {
-                    keys.isAgeEnabled(networkId, target) to keys.read(networkId, target)?.let(Agm::safetyNumber)
+                    val selected = keys.selection(networkId, target)
+                    selected.mode to selected.agmKey?.let(Agm::safetyNumber)
                 }
-            ageEnabled = selection.first
+            mode = selection.first
             fingerprint = selection.second
-            if (ageEnabled) updateAgeFingerprints()
-            available = true
+            if (mode == SecureChatMode.AGE) updateAgeFingerprints()
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -91,8 +91,16 @@ internal fun SecureChatDialog(
         title = { Text(stringResource(R.string.secure_chat_title)) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
+                val activeMode =
+                    when (mode) {
+                        SecureChatMode.AGM -> R.string.secure_chat_mode_agm
+                        SecureChatMode.AGE -> R.string.secure_chat_mode_age
+                        SecureChatMode.OFF -> R.string.secure_chat_mode_off
+                        null -> null
+                    }
+                activeMode?.let { Text(stringResource(it), modifier = Modifier.testTag("secure_chat_active_mode")) }
                 Text(stringResource(R.string.secure_chat_age_description))
-                if (ageEnabled) {
+                if (mode == SecureChatMode.AGE) {
                     ageIdentity?.let { Text(stringResource(R.string.secure_chat_age_identity, it)) }
                     agePeer?.let { Text(stringResource(R.string.secure_chat_age_peer, it)) }
                 }
@@ -102,11 +110,11 @@ internal fun SecureChatDialog(
                     onClick = {
                         busy = true
                         scope.launch {
-                            val enable = !ageEnabled
+                            val next = if (mode == SecureChatMode.AGE) SecureChatMode.OFF else SecureChatMode.AGE
                             try {
-                                withContext(Dispatchers.IO) { keys.setAgeEnabled(networkId, target, enable) }
-                                ageEnabled = enable
-                                if (enable) {
+                                withContext(Dispatchers.IO) { keys.selectMode(networkId, target, next) }
+                                mode = next
+                                if (next == SecureChatMode.AGE) {
                                     onAgeEnabled()
                                     updateAgeFingerprints()
                                 }
@@ -120,7 +128,7 @@ internal fun SecureChatDialog(
                         }
                     },
                 ) {
-                    Text(stringResource(if (ageEnabled) R.string.secure_chat_age_disable else R.string.secure_chat_age_enable))
+                    Text(stringResource(if (mode == SecureChatMode.AGE) R.string.secure_chat_age_disable else R.string.secure_chat_age_enable))
                 }
                 Text(stringResource(R.string.secure_chat_agm_description))
                 fingerprint?.let { Text(stringResource(R.string.secure_chat_fingerprint, it)) }
@@ -153,12 +161,35 @@ internal fun SecureChatDialog(
                         Text(stringResource(R.string.secure_chat_copy))
                     }
                 }
-                if (available && fingerprint != null) {
+                if (fingerprint != null) {
+                    if (mode != SecureChatMode.AGM) {
+                        TextButton(
+                            enabled = !busy,
+                            modifier = Modifier.testTag("secure_chat_use_saved_agm"),
+                            onClick = {
+                                busy = true
+                                scope.launch {
+                                    try {
+                                        withContext(Dispatchers.IO) { keys.selectMode(networkId, target, SecureChatMode.AGM) }
+                                        mode = SecureChatMode.AGM
+                                        error = false
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (_: Exception) {
+                                        error = true
+                                    } finally {
+                                        busy = false
+                                    }
+                                }
+                            },
+                        ) { Text(stringResource(R.string.secure_chat_use_saved_agm)) }
+                    }
                     TextButton(enabled = !busy, modifier = Modifier.testTag("secure_chat_remove_agm"), onClick = {
                         busy = true
                         scope.launch {
                             try {
-                                withContext(Dispatchers.IO) { keys.remove(networkId, target) }
+                                withContext(Dispatchers.IO) { keys.forgetAgm(networkId, target) }
+                                if (mode == SecureChatMode.AGM) mode = SecureChatMode.OFF
                                 fingerprint = null
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
@@ -186,14 +217,10 @@ internal fun SecureChatDialog(
                 busy = true
                 scope.launch {
                     try {
-                        withContext(Dispatchers.IO) {
-                            keys.save(networkId, target, key)
-                            if (ageEnabled) keys.setAgeEnabled(networkId, target, false)
-                        }
+                        withContext(Dispatchers.IO) { keys.saveAgm(networkId, target, key) }
                         fingerprint = Agm.safetyNumber(key)
-                        ageEnabled = false
+                        mode = SecureChatMode.AGM
                         draft = ""
-                        available = true
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (_: Exception) {

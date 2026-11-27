@@ -40,6 +40,7 @@ import io.github.trevarj.motd.data.prefs.HistorySyncMode
 import io.github.trevarj.motd.data.prefs.InviteEnrollmentStore
 import io.github.trevarj.motd.data.prefs.PushPrefs
 import io.github.trevarj.motd.data.prefs.ReplyPrefs
+import io.github.trevarj.motd.data.prefs.SecureChatMode
 import io.github.trevarj.motd.data.prefs.Settings
 import io.github.trevarj.motd.data.sync.BufferStore
 import io.github.trevarj.motd.data.sync.ChatSoundPlayer
@@ -2169,10 +2170,11 @@ class ConnectionManagerImpl
                     scope,
                     nickRecoveryGuard = nickRecoveryGuard,
                     clientVersion = "motd ${BuildConfig.VERSION_NAME}",
-                    agmKeyForTarget = { target -> chatEncryptionKeys.read(row.id, target) },
+                    agmKeyForTarget = { target -> chatEncryptionKeys.readForReceive(row.id, target) },
+                    agmSendKeyForTarget = { target -> chatEncryptionKeys.readForSend(row.id, target) },
                     ageConfiguration =
                         AgeChatConfiguration(
-                            enabled = { target -> chatEncryptionKeys.isAgeEnabled(row.id, target) },
+                            enabled = { target -> chatEncryptionKeys.selection(row.id, target).mode == SecureChatMode.AGE },
                             generation = { chatEncryptionKeys.ageGeneration(row.id) },
                             readIdentity = { chatEncryptionKeys.readAgeIdentity(row.id) },
                             saveIdentity = { chatEncryptionKeys.saveAgeIdentity(row.id, it) },
@@ -3035,8 +3037,14 @@ class ConnectionManagerImpl
                     )
                 val bouncerServConsole = buffer.isBouncerConsole
                 val targetKey = client?.isupport?.identityRules?.normalize(buffer.ircTarget)
-                val ageEnabled = targetKey != null && chatEncryptionKeys.isAgeEnabled(buffer.networkId, targetKey)
-                val agmEnabled = targetKey != null && chatEncryptionKeys.isConfigured(buffer.networkId, targetKey)
+                val mode =
+                    try {
+                        targetKey?.let { chatEncryptionKeys.selection(buffer.networkId, it).mode }
+                    } catch (_: Exception) {
+                        return@sending SendAcceptance.Rejected(SendRejectionReason.INVALID_CONTENT)
+                    }
+                val ageEnabled = mode == SecureChatMode.AGE
+                val agmEnabled = mode == SecureChatMode.AGM
                 val maxChunkBytes =
                     when {
                         ageEnabled -> 120
