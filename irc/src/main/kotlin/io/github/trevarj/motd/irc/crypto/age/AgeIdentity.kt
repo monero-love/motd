@@ -149,7 +149,7 @@ class AgeStore(
     ) {
         val fp = AgeFingerprint.hex(AgeFingerprint.of(p, identity))
         pins.entries.removeAll { (f, pin) -> f != fp && pin.lastNick.equals(nick, ignoreCase = true) }
-        pins[fp] = Pin(identity, nick, verified = false)
+        pins[fp] = Pin(identity, nick, verified = true)
         save()
     }
 

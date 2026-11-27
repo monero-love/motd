@@ -207,11 +207,15 @@ class UploadsSettingsScreenTest {
         size.performScrollTo().performTextClearance()
         size.assertEditableText("").assert(error)
         compose.runOnIdle { assertEquals(25L * MIB, config.sizeLimitBytes) }
-        for (invalid in listOf("0", "26", "-1", "abc", "9223372036854775808")) {
+        val dropFoMaximum = uploadLimitMaximumMiB(AttachmentBackend.DROP_FO)
+        for (invalid in listOf("0", "${dropFoMaximum + 1}", "-1", "abc", "9223372036854775808")) {
             size.performTextReplacement(invalid)
             size.assertEditableText(invalid).assert(error)
             compose.runOnIdle { assertEquals(25L * MIB, config.sizeLimitBytes) }
         }
+        size.performTextReplacement("26")
+        size.assertEditableText("26").assert(error.not())
+        compose.runOnIdle { assertEquals(26L * MIB, config.sizeLimitBytes) }
         size.performTextReplacement("1")
         size.assertEditableText("1").assert(error.not())
         compose.runOnIdle { assertEquals(MIB, config.sizeLimitBytes) }

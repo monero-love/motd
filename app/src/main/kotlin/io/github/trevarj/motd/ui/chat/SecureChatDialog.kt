@@ -28,6 +28,7 @@ import io.github.trevarj.motd.data.prefs.SecureChatMode
 import io.github.trevarj.motd.irc.crypto.Agm
 import io.github.trevarj.motd.irc.crypto.age.AgeFingerprint
 import io.github.trevarj.motd.irc.crypto.age.AgeIdentity
+import io.github.trevarj.motd.irc.crypto.age.AgeIdentityConflict
 import io.github.trevarj.motd.irc.crypto.age.AgeStore
 import io.github.trevarj.motd.irc.crypto.age.BouncyCastleAgePrimitives
 import kotlinx.coroutines.CancellationException
@@ -40,6 +41,8 @@ internal fun SecureChatDialog(
     networkId: Long,
     target: String,
     query: Boolean,
+    identityConflicts: List<AgeIdentityConflict>,
+    onIdentityDecision: suspend (AgeIdentityConflict, Boolean) -> Unit,
     onAgeEnabled: suspend () -> Unit,
     dismiss: () -> Unit,
 ) {
@@ -86,6 +89,23 @@ internal fun SecureChatDialog(
         }
     }
 
+    suspend fun resolveIdentity(
+        conflict: AgeIdentityConflict,
+        trust: Boolean,
+    ) {
+        busy = true
+        try {
+            onIdentityDecision(conflict, trust)
+            updateAgeFingerprints()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            error = true
+        } finally {
+            busy = false
+        }
+    }
+
     AlertDialog(
         onDismissRequest = dismiss,
         title = { Text(stringResource(R.string.secure_chat_title)) },
@@ -100,6 +120,17 @@ internal fun SecureChatDialog(
                     }
                 activeMode?.let { Text(stringResource(it), modifier = Modifier.testTag("secure_chat_active_mode")) }
                 Text(stringResource(R.string.secure_chat_age_description))
+                identityConflicts.firstOrNull()?.let { conflict ->
+                    Text(stringResource(R.string.secure_chat_age_conflict, conflict.nick))
+                    Text(stringResource(R.string.secure_chat_age_previous_identity, displayAgeFingerprint(conflict.previousFingerprint)))
+                    Text(stringResource(R.string.secure_chat_age_new_identity, displayAgeFingerprint(conflict.newFingerprint)))
+                    TextButton(enabled = !busy, onClick = { scope.launch { resolveIdentity(conflict, true) } }) {
+                        Text(stringResource(R.string.secure_chat_age_trust_verified))
+                    }
+                    TextButton(enabled = !busy, onClick = { scope.launch { resolveIdentity(conflict, false) } }) {
+                        Text(stringResource(R.string.secure_chat_age_keep_identity))
+                    }
+                }
                 if (mode == SecureChatMode.AGE) {
                     ageIdentity?.let { Text(stringResource(R.string.secure_chat_age_identity, it)) }
                     agePeer?.let { Text(stringResource(R.string.secure_chat_age_peer, it)) }
@@ -241,3 +272,5 @@ internal fun SecureChatDialog(
         },
     )
 }
+
+private fun displayAgeFingerprint(hex: String): String = AgeFingerprint.display(hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray())

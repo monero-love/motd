@@ -7,6 +7,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BatchAssemblerTest {
+    @Test
+    fun ageFramesAreLiveOnlyWhenEveryBatchAncestorIsLive() {
+        val batches = BatchAssembler()
+        batches.route(IrcMessage.parse(":server BATCH +history chathistory #secure"))
+        batches.route(IrcMessage.parse("@batch=history :server BATCH +nested labeled-response"))
+        batches.route(IrcMessage.parse(":server BATCH +live labeled-response"))
+        assertFalse(batches.acceptsLiveAgeFrames("history"))
+        assertFalse(batches.acceptsLiveAgeFrames("nested"))
+        assertFalse(batches.acceptsLiveAgeFrames("unknown"))
+        assertTrue(batches.acceptsLiveAgeFrames("live"))
+    }
+
     @Test fun `nested batches retain immutable tree position and wire order`() {
         val assembler = BatchAssembler()
         assertEquals(BatchAssembler.Outcome.Buffered, assembler.route(msg("BATCH +history chathistory #room")))

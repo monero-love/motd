@@ -3,6 +3,7 @@ package io.github.trevarj.motd.irc.client
 import io.github.trevarj.motd.irc.crypto.AgmSession
 import io.github.trevarj.motd.irc.crypto.age.AgeChatConfiguration
 import io.github.trevarj.motd.irc.crypto.age.AgeChatSession
+import io.github.trevarj.motd.irc.crypto.age.AgeIdentityConflict
 import io.github.trevarj.motd.irc.event.*
 import io.github.trevarj.motd.irc.ext.BatchAssembler
 import io.github.trevarj.motd.irc.ext.BatchChild
@@ -267,6 +268,7 @@ class IrcClient(
 ) {
     private val agm = agmKeyForTarget?.let { AgmSession(agmSendKeyForTarget, it) }
     private val age = ageConfiguration?.let(::AgeChatSession)
+    val ageIdentityConflicts: StateFlow<List<AgeIdentityConflict>> = age?.conflicts ?: MutableStateFlow<List<AgeIdentityConflict>>(emptyList()).asStateFlow()
     private val _state = MutableStateFlow<IrcClientState>(IrcClientState.Disconnected)
     val state: StateFlow<IrcClientState> = _state.asStateFlow()
     private val _joinedChannels = MutableStateFlow<Set<String>>(emptySet())
@@ -1362,6 +1364,7 @@ class IrcClient(
     ): IrcMessage? {
         val session = age ?: return message
         if (message.command !in AGE_COMMANDS) return message
+        if (message.tags["batch"]?.let { !batches.acceptsLiveAgeFrames(it) } == true) return message
         if (message.command == "PRIVMSG" && message.params.getOrNull(1)?.startsWith("AGE ") != true) return message
         return outboundLock.withLock {
             val result =
@@ -1381,6 +1384,18 @@ class IrcClient(
             val t = transport ?: return
             if (!registered) return
             session.begin(target, selfNick.get(), isupport.identityRules).forEach { t.send(it.serialize()) }
+        }
+    }
+
+    suspend fun resolveAgeIdentityConflict(
+        conflict: AgeIdentityConflict,
+        trust: Boolean,
+    ) {
+        val session = age ?: return
+        outboundLock.withLock {
+            val t = transport ?: return
+            if (!registered) return
+            session.resolveIdentityConflict(conflict, trust, isupport.identityRules).forEach { t.send(it.serialize()) }
         }
     }
 

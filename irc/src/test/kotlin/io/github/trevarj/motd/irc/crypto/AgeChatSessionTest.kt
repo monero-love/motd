@@ -1,10 +1,13 @@
 package io.github.trevarj.motd.irc.crypto
 
+import io.github.trevarj.motd.irc.crypto.age.AgeChannel
 import io.github.trevarj.motd.irc.crypto.age.AgeChatConfiguration
 import io.github.trevarj.motd.irc.crypto.age.AgeChatSession
 import io.github.trevarj.motd.irc.crypto.age.AgeIdentity
 import io.github.trevarj.motd.irc.crypto.age.AgeStore
+import io.github.trevarj.motd.irc.crypto.age.AgeWire
 import io.github.trevarj.motd.irc.crypto.age.BouncyCastleAgePrimitives
+import io.github.trevarj.motd.irc.crypto.age.acceptsAgeGroupKeyVersion
 import io.github.trevarj.motd.irc.proto.IrcIdentityRules
 import io.github.trevarj.motd.irc.proto.IrcMessage
 import io.github.trevarj.motd.irc.proto.Prefix
@@ -25,17 +28,33 @@ class AgeChatSessionTest {
         var identity: ByteArray? = null
         var pins: ByteArray? = null
         var enabled = true
+        val otherTargets = mutableSetOf<String>()
+        val generations = mutableMapOf<String, Long>()
         val session =
             AgeChatSession(
                 AgeChatConfiguration(
-                    enabled = { enabled && it == target },
-                    generation = { 0 },
+                    enabled = { enabled && (it == target || it in otherTargets) },
+                    generation = { generations[it] ?: 0L },
                     readIdentity = { identity },
                     saveIdentity = { identity = it },
                     readPins = { pins },
                     savePins = { pins = it },
+                    claimSequence = ::reserveSequence,
                 ),
             )
+
+        private var next = 0
+
+        private fun reserveSequence(): Int {
+            val sequence =
+                maxOf(
+                    next,
+                    io.github.trevarj.motd.irc.crypto.age.AgeChannel
+                        .initialSendSeq(System.currentTimeMillis()),
+                )
+            next = sequence + 1
+            return sequence
+        }
 
         fun message(text: String) = IrcMessage(command = "PRIVMSG", params = listOf(target, text))
     }
@@ -102,6 +121,112 @@ class AgeChatSessionTest {
         assertEquals(AgeStore.Result.CONFLICT_KEY_FOR_NICK, pins.observe("Alice", bob))
         assertTrue(pins.lookupByNick("alice")?.sigPub?.contentEquals(alice.sigPub) == true)
         assertTrue(pins.lookupByNick("bob")?.sigPub?.contentEquals(bob.sigPub) == true)
+    }
+
+    @Test
+    fun aKnownChannelMemberRenegotiatesAfterResetAndUsesAReservedSequence() {
+        val alice = Peer("alice", "#secure")
+        val bob = Peer("bob", "#secure")
+        exchange(alice, bob, alice.session.begin(alice.target, alice.nick, rules), bob.session.begin(bob.target, bob.nick, rules))
+        val first = requireNotNull(bob.session.outgoing(bob.message("before reset"), bob.nick, rules))
+        val firstSequence =
+            requireNotNull(
+                AgeWire.parseChat(
+                    first.frames
+                        .last()
+                        .params
+                        .last(),
+                ),
+            ).seq
+        bob.session.reset()
+        exchange(bob, alice, bob.session.begin(bob.target, bob.nick, rules))
+        assertDelivery(alice, bob, "after reset")
+        val second = requireNotNull(bob.session.outgoing(bob.message("after reset reply"), bob.nick, rules))
+        val secondSequence =
+            requireNotNull(
+                AgeWire.parseChat(
+                    second.frames
+                        .last()
+                        .params
+                        .last(),
+                ),
+            ).seq
+        assertTrue(secondSequence > firstSequence)
+    }
+
+    @Test
+    fun anEstablishedPrivateConversationRecoversAfterEitherPeerResets() {
+        val alice = Peer("alice", "bob")
+        val bob = Peer("bob", "alice")
+        exchange(alice, bob, alice.session.begin(alice.target, alice.nick, rules), bob.session.begin(bob.target, bob.nick, rules))
+        for ((restarted, remaining) in listOf(alice to bob, bob to alice)) {
+            restarted.session.reset()
+            exchange(restarted, remaining, restarted.session.begin(restarted.target, restarted.nick, rules))
+            assertDelivery(restarted, remaining, "sent after reconnect")
+            assertDelivery(remaining, restarted, "reply after reconnect")
+        }
+    }
+
+    @Test
+    fun changingAnotherRoomDoesNotResetAnEstablishedGroup() {
+        val alice = Peer("alice", "#secure").apply { otherTargets += "#other" }
+        val bob = Peer("bob", "#secure")
+        exchange(alice, bob, alice.session.begin(alice.target, alice.nick, rules), bob.session.begin(bob.target, bob.nick, rules))
+        alice.generations["#other"] = 1
+        alice.session.begin("#other", alice.nick, rules)
+        assertDelivery(alice, bob, "existing group key")
+        assertDelivery(bob, alice, "existing group reply")
+    }
+
+    @Test
+    fun channelCaseVariantUsesTheExistingSecureConversation() {
+        val alice = Peer("alice", "#secure")
+        val bob = Peer("bob", "#secure")
+        exchange(alice, bob, alice.session.begin(alice.target, alice.nick, rules), bob.session.begin("#Secure", bob.nick, rules))
+        val outgoing =
+            requireNotNull(
+                alice.session.outgoing(
+                    IrcMessage(command = "PRIVMSG", params = listOf("#Secure", "case-variant target")),
+                    alice.nick,
+                    rules,
+                ),
+            )
+        val received =
+            outgoing.frames.mapNotNull {
+                bob.session.incoming(it.copy(source = Prefix(alice.nick)), bob.nick, rules).event
+            }
+        assertEquals(listOf("case-variant target"), received.map { it.params.last() })
+        assertTrue(received.single().encrypted)
+    }
+
+    @Test
+    fun explicitlyTrustingTheDisplayedReplacementResumesPrivateNegotiation() {
+        val alice = Peer("alice", "bob")
+        val bob = Peer("bob", "alice")
+        exchange(alice, bob, alice.session.begin(alice.target, alice.nick, rules), bob.session.begin(bob.target, bob.nick, rules))
+        val replacement = Peer("bob", "alice")
+        exchange(replacement, alice, replacement.session.begin(replacement.target, replacement.nick, rules))
+        val conflict =
+            alice.session.conflicts.value
+                .single()
+        assertTrue(alice.session.resolveIdentityConflict(conflict.copy(newFingerprint = "different"), true, rules).isEmpty())
+        exchange(alice, replacement, alice.session.resolveIdentityConflict(conflict, true, rules))
+        assertTrue(
+            alice.session.conflicts.value
+                .isEmpty(),
+        )
+        assertDelivery(alice, replacement, "verified replacement")
+    }
+
+    @Test
+    fun acceptsOnlyNewerGroupKeysAndConsistentReseals() {
+        val retired = ByteArray(32) { 1 }
+        val current = ByteArray(32) { 2 }
+        val next = ByteArray(32) { 3 }
+        assertFalse(acceptsAgeGroupKeyVersion(20, current, 19, retired))
+        assertFalse(acceptsAgeGroupKeyVersion(20, current, 20, retired))
+        assertTrue(acceptsAgeGroupKeyVersion(20, current, 20, current.copyOf()))
+        assertTrue(acceptsAgeGroupKeyVersion(20, current, 21, next))
     }
 
     private fun assertDelivery(

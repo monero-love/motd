@@ -75,6 +75,15 @@ internal class BatchAssembler(
 
     val hasOpenBatch: Boolean get() = open.isNotEmpty()
 
+    fun acceptsLiveAgeFrames(ref: String): Boolean {
+        var batch = open[ref] ?: return false
+        while (true) {
+            if (batch.type.lowercase() !in LIVE_AGE_BATCH_TYPES) return false
+            val parent = batch.parent ?: return true
+            batch = open[parent] ?: return false
+        }
+    }
+
     fun reset() {
         open.clear()
         bufferedMessages = 0
@@ -170,6 +179,7 @@ internal class BatchAssembler(
     }
 
     private companion object {
+        val LIVE_AGE_BATCH_TYPES = setOf("labeled-response", "draft/labeled-response", "netsplit", "netjoin")
         const val MAX_OPEN_BATCHES = 64
         const val MAX_BUFFERED_MESSAGES = 4_096
     }

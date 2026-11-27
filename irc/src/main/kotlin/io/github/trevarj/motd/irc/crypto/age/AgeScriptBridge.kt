@@ -63,18 +63,26 @@ class AgeScriptBridge(
     private val onPmInterest: (peerNick: String) -> Unit = {},
     /**
      * A peer announced a DIFFERENT +AGE key than the one already pinned for their nick. Not pinned:
-     * the identity is held pending until the user accepts ([trustPendingIdent]) or rejects
-     * ([rejectPendingIdent]). Benign causes (reinstall, second device) look identical to a nick
+     * the identity is held pending until the user decides via [resolvePendingIdent]. Benign causes (reinstall, second device) look identical to a nick
      * takeover from here, so this is a decision only the user can make. [target] is the channel or
      * PM the announce arrived on, so the prompt can be shown where the user is actually looking.
      */
     private val onIdentConflict: (target: String, nick: String, newFp: String, pinnedFp: String) -> Unit =
         { _, _, _, _ -> },
+    private val normalizeChannel: (String) -> String = { it },
+    claimSequence: (() -> Int)? = null,
+    private val identityTimestamp: () -> Long = System::currentTimeMillis,
+    private val allowLegacyGroupSend: Boolean = true,
+    private val acceptGroupKey: (String, Long, ByteArray) -> Boolean = { _, _, _ -> true },
+    private val lastGroupKeyTime: (String) -> Long = { 0L },
 ) {
     val myFp: String = AgeFingerprint.hex(AgeFingerprint.of(p, me.publicBundle()))
 
     /** channel -> K_G (group key). Present once the channel is keyed (host minted, or invite opened). */
     private val groupKeys = HashMap<String, ByteArray>()
+    private val groupWireNames = HashMap<String, String>()
+    private val groupIssuedAt = HashMap<String, Long>()
+    private val sendableGroups = HashSet<String>()
 
     /**
      * channel -> the Ed25519 signing key that minted the current K_G (ours when we host or
@@ -107,7 +115,8 @@ class AgeScriptBridge(
     /** Channels we have already proactively announced our identity on (enable/join/host). Lets
      *  announceIdentOnce() stay idempotent so enabling +AGE doesn't emit IDENT twice, while the
      *  per-peer reciprocal announce-back below still forces a fresh IDENT for each new peer. */
-    private val announcedSelf = HashSet<String>()
+    private val announcedSelf = HashMap<String, String>()
+    private val peerAnnouncements = HashMap<String, MutableMap<String, Long>>()
 
     /**
      * Lowercased nicks that joined a channel after our last IDENT there, the only ones owed a
@@ -126,39 +135,69 @@ class AgeScriptBridge(
             store = store,
             keyFor = { fp -> store.lookupByFingerprint(fp)?.let { it.sigPub to it.dhPub } },
             groupKeyFor = { channel -> groupKeys[channel] },
+            gameIdFor = { channel -> groupWireNames[channel] ?: channel },
+            claimSequence = claimSequence,
             send = { line -> routeSend(line) },
             raiseSignal = raiseSignal,
         )
 
-    /** Identities a peer announced that clash with the key pinned for their nick, awaiting the
-     *  user's decision. Keyed by lower-case nick; only the newest announce per nick is held. */
-    private val pendingIdent = HashMap<String, AgePublicIdentity>()
+    private data class PendingIdentity(
+        val identity: AgePublicIdentity,
+        val line: String,
+    )
 
-    /** Fingerprint of the identity [nick] is currently waiting on a decision for, or null. */
-    fun pendingIdentFp(nick: String): String? = pendingIdent[nick.lowercase()]?.let { AgeFingerprint.hex(AgeFingerprint.of(p, it)) }
+    private val pendingIdent = LinkedHashMap<Pair<String, String>, PendingIdentity>()
 
-    /** Nicks currently awaiting an identity decision. */
-    fun pendingIdentNicks(): List<String> = pendingIdent.keys.toList()
+    private fun holdIdentityConflict(
+        target: String,
+        nick: String,
+        identity: AgePublicIdentity,
+        line: String,
+    ) {
+        val key = target to nick.lowercase()
+        if (key !in pendingIdent && pendingIdent.size >= 128) return
+        pendingIdent[key] = PendingIdentity(identity, line)
+        onIdentConflict(
+            target,
+            nick,
+            AgeFingerprint.hex(AgeFingerprint.of(p, identity)),
+            store.fingerprintForNick(nick).orEmpty(),
+        )
+    }
 
-    /** User accepted [nick]'s new key: pin it, replacing the old one, and let traffic flow again. */
-    fun trustPendingIdent(nick: String): Boolean {
-        val id = pendingIdent.remove(nick.lowercase()) ?: return false
-        store.pinConfirmed(nick, id)
-        val fp = AgeFingerprint.hex(AgeFingerprint.of(p, id))
-        // Re-attach the newly trusted key wherever this nick is a member, so their messages verify
-        // without needing a rejoin: the roster is keyed by fingerprint, so drop the stale entry first.
-        roster.forEach { (channel, members) ->
-            if (members.values.any { it.equals(nick, ignoreCase = true) }) {
-                members.entries.removeAll { (f, n) -> n.equals(nick, ignoreCase = true) && f != fp }
-                members[fp] = nick
-                runCatching { caps.addMember(channel, fp) }
+    fun resolvePendingIdent(
+        target: String,
+        nick: String,
+        expectedFingerprint: String,
+        trust: Boolean,
+    ): Boolean {
+        val nickKey = nick.lowercase()
+        val key = target to nickKey
+        val pending = pendingIdent[key] ?: return false
+        if (AgeFingerprint.hex(AgeFingerprint.of(p, pending.identity)) != expectedFingerprint) return false
+        if (!trust) {
+            pendingIdent.remove(key)
+            return true
+        }
+
+        val previousFingerprint = store.fingerprintForNick(nick)
+        store.pinConfirmed(nick, pending.identity)
+        if (previousFingerprint != null) {
+            val channels = roster.filterValues { previousFingerprint in it }.keys.toList()
+            channels.forEach { channel -> roster[channel]?.get(previousFingerprint)?.let { onMemberLeft(channel, it) } }
+            pmByFp.remove(previousFingerprint)?.let { pmByNick.remove(it.peerNick) }
+        }
+        val matching = pendingIdent.filterKeys { it.second == nickKey }
+        pendingIdent.keys.removeAll(matching.keys)
+        matching.forEach { (scope, entry) ->
+            if (entry.identity.sigPub.contentEquals(pending.identity.sigPub) &&
+                entry.identity.dhPub.contentEquals(pending.identity.dhPub)
+            ) {
+                onAgeLine(scope.first, nick, entry.line)
             }
         }
         return true
     }
-
-    /** User rejected [nick]'s new key: forget it. The previously pinned key stays authoritative. */
-    fun rejectPendingIdent(nick: String): Boolean = pendingIdent.remove(nick.lowercase()) != null
 
     /** True once `age.send` on [channel] can actually encrypt+transmit (K_G established). */
     fun ready(channel: String): Boolean = groupKeys.containsKey(channel)
@@ -177,8 +216,7 @@ class AgeScriptBridge(
         chatChannels.add(target)
         if (activeChannel.isEmpty()) activeChannel = target
         caps.resetChannel(target) // drop any stale channel object before keying afresh
-        groupKeys[target] = p.randomBytes(32)
-        keyMinter[target] = me.sigPub
+        mintGroupKey(target)
     }
 
     /** Turn on manual +AGE for [channel]: announce our identity and start hostless key agreement. */
@@ -202,7 +240,15 @@ class AgeScriptBridge(
      *  Does NOT itself touch the outbound queue; the caller decides whether to purge queued traffic. */
     fun closeGame(channel: String) {
         if (channel.isEmpty()) return
+        chatChannels.remove(channel)
         groupKeys.remove(channel)
+        groupWireNames.remove(channel)
+        groupIssuedAt.remove(channel)
+        sendableGroups.remove(channel)
+        peerAnnouncements.remove(channel)
+        pendingIdent.keys.removeAll { it.first == channel }
+        inviteBufs.keys.removeAll { it.startsWith("$channel\u0000") }
+        fragBufs.keys.removeAll { it.startsWith("$channel\u0000") }
         keyMinter.remove(channel)
         roster.remove(channel)
         announcedSelf.remove(channel)
@@ -223,6 +269,7 @@ class AgeScriptBridge(
         val peerFp: String,
     ) {
         var ekSelf: AgeHandshake.Ephemeral? = null // our HELLO ephemeral (initiator side)
+        var helloKey: ByteArray? = null
         var ackEk: AgeHandshake.Ephemeral? = null // our ACK ephemeral (responder side), kept so a
 
         // retried HELLO can be re-ACKed without a rebuild
@@ -355,6 +402,11 @@ class AgeScriptBridge(
 
     fun disablePm(peerNick: String) {
         pmPeers.remove(peerNick)
+        announcedSelf.remove(peerNick)
+        peerAnnouncements.remove(peerNick)
+        roster.remove(peerNick)
+        liveIdentFp.remove(peerNick)
+        pendingIdent.keys.removeAll { it.first == peerNick }
         pmByNick.remove(peerNick)?.let { pmByFp.remove(it.peerFp) }
     }
 
@@ -546,13 +598,7 @@ class AgeScriptBridge(
         val peerId = opened.initiator
         val peerFp = AgeFingerprint.hex(AgeFingerprint.of(p, peerId))
         if (store.observe(peerNick, peerId) == AgeStore.Result.CONFLICT_KEY_FOR_NICK) {
-            pendingIdent[peerNick.lowercase()] = peerId
-            onIdentConflict(
-                peerNick,
-                peerNick,
-                AgeFingerprint.hex(AgeFingerprint.of(p, peerId)),
-                store.fingerprintForNick(peerNick).orEmpty(),
-            )
+            holdIdentityConflict(peerNick, peerNick, peerId, line)
             return
         }
         val s = pmSessionFor(peerNick, peerFp)
@@ -560,7 +606,7 @@ class AgeScriptBridge(
         // which means our ACK never reached them. Re-send the SAME ACK (same stored ephemeral) so they
         // can finish; do NOT rebuild the ratchet, which would desync our established session.
         val existingEk = s.ackEk
-        if (s.ratchet != null && existingEk != null) {
+        if (s.ratchet != null && existingEk != null && s.helloKey?.contentEquals(opened.ekAPub) == true) {
             val ack =
                 runCatching { AgeHandshake.buildAck(p, me, existingEk, peerId, opened.ekAPub) }.getOrNull()
                     ?: run {
@@ -571,7 +617,11 @@ class AgeScriptBridge(
             debug("onPmHello $peerNick duplicate HELLO, re-sent ACK")
             return
         }
+        // A fresh HELLO must follow the peer's new signed IDENT; otherwise retain the
+        // established ratchet and ignore an old HELLO arriving out of order.
+        if (s.ratchet != null) return
         val ek = AgeHandshake.newEphemeral(p)
+        s.helloKey = opened.ekAPub
         s.ackEk = ek
         s.ratchet = runCatching { AgeHandshake.responderSession(p, me, ek, peerId.dhPub, opened.ekAPub) }.getOrNull()
             ?: run {
@@ -705,6 +755,7 @@ class AgeScriptBridge(
         }
         val fp = roster[channel]?.entries?.firstOrNull { it.value.equals(nick, ignoreCase = true) }?.key ?: return
         roster[channel]?.remove(fp)
+        peerAnnouncements[channel]?.remove(fp)
         invited.remove("$channel\u0000$fp")
         raiseSignal("SIGNAL:AGE_LEFT", mapOf("chan" to channel, "from" to fp, "nick" to nick), emptyList())
         if (channel !in chatChannels) return
@@ -725,15 +776,29 @@ class AgeScriptBridge(
 
     /** Our connection dropped, which leaves every channel: tell scripts, as for leaving one. */
     fun onConnectionLost() {
-        for (ch in roster.keys + announcedSelf) {
+        for (ch in roster.keys + announcedSelf.keys) {
             raiseSignal("SIGNAL:AGE_LEFT", mapOf("chan" to ch, "from" to myFp, "nick" to myNick()), emptyList())
         }
     }
 
-    /** Owner mints a fresh K_G, rebuilds the channel on it, and re-seals it to the remaining members.
-     *  The departed member keeps only the old key, so future AGE CHAT lines won't decrypt for them. */
+    private fun mintGroupKey(
+        channel: String,
+        persist: Boolean = false,
+    ) {
+        val key = p.randomBytes(32)
+        val issuedAt = maxOf(System.currentTimeMillis(), maxOf(lastGroupKeyTime(channel), groupIssuedAt[channel] ?: 0L) + 1)
+        if (persist) check(acceptGroupKey(channel, issuedAt, p.sha256(key)))
+        groupKeys[channel] = key
+        groupWireNames[channel] = channel
+        groupIssuedAt[channel] = issuedAt
+        keyMinter[channel] = me.sigPub
+        sendableGroups.add(channel)
+    }
+
+    /** Rotate the group key and reseal it to the remaining members. */
     private fun rekeyChannel(channel: String) {
-        groupKeys[channel] = p.randomBytes(32)
+        sendableGroups.remove(channel)
+        mintGroupKey(channel, persist = true)
         caps.resetChannel(channel)
         roster[channel]?.keys?.toList()?.forEach { caps.addMember(channel, it) } // re-register on the fresh channel
         roster[channel]?.toList()?.forEach { (fp, nick) ->
@@ -747,6 +812,7 @@ class AgeScriptBridge(
         channel: String,
         text: String,
     ): Boolean {
+        if (channel !in sendableGroups) return false
         val line = caps.encryptChat(channel, text) ?: return false
         emit(channel, line)
         return true
@@ -774,7 +840,11 @@ class AgeScriptBridge(
             val members = roster[channel]?.map { (f, n) -> n to f }.orEmpty()
             hostTable(channel, members)
         } else if (!fp.equals(myFp, ignoreCase = true)) {
-            inviteExisting(channel, fp, nick)
+            if (channel in sendableGroups && keyMinter[channel]?.contentEquals(me.sigPub) == true) {
+                inviteExisting(channel, fp, nick)
+            } else {
+                rekeyChannel(channel)
+            }
         }
     }
 
@@ -790,15 +860,16 @@ class AgeScriptBridge(
         val now = System.currentTimeMillis()
         val payload =
             AgeInvite.Payload(
-                gameId = channel,
+                gameId = groupWireNames[channel] ?: channel,
                 groupKey = kg,
-                params = "",
+                params = GROUP_KEY_REVISION,
                 members = roster[channel]?.map { AgeInvite.Member(it.value, it.key) }.orEmpty(),
                 hostSigPub = me.sigPub,
-                issuedAt = now,
+                issuedAt = groupIssuedAt.getValue(channel),
                 expiresAt = now + INVITE_TTL_MS,
             )
         val blob = runCatching { AgeInvite.build(p, me, pub, nick, payload) }.getOrNull() ?: return
+        if (!acceptGroupKey(channel, payload.issuedAt, p.sha256(kg))) return
         val id = "i${inviteSeq++}"
         invited.add("$channel\u0000$fp")
         AgeWire.inviteChunks(id, blob).forEach { sendPrivmsg(channel, it) }
@@ -849,11 +920,11 @@ class AgeScriptBridge(
      *  [announceIdentOnce] can suppress redundant proactive re-announces. */
     fun announceIdent(channel: String) {
         if (channel.isNotEmpty()) activeChannel = channel
-        announcedSelf.add(activeChannel)
         // Everyone currently in the channel is about to receive this IDENT, so nobody is owed a
         // reciprocal announce until the next person joins.
         joinedSinceAnnounce.remove(activeChannel)
-        emit(activeChannel, AgeIdent.announce(p, me, System.currentTimeMillis()))
+        val ident = announcedSelf.getOrPut(activeChannel) { AgeIdent.announce(p, me, identityTimestamp()) }
+        emit(activeChannel, ident)
     }
 
     /**
@@ -900,21 +971,20 @@ class AgeScriptBridge(
         channel: String,
         members: List<Pair<String, String>>,
     ) {
-        val kg = p.randomBytes(32)
-        groupKeys[channel] = kg
-        keyMinter[channel] = me.sigPub
+        mintGroupKey(channel)
+        val kg = groupKeys.getValue(channel)
         activeChannel = channel
         members.forEach { (_, fp) -> if (store.lookupByFingerprint(fp) != null) caps.addMember(channel, fp) }
         announceIdentOnce(channel)
         val now = System.currentTimeMillis()
         val payload =
             AgeInvite.Payload(
-                gameId = channel,
+                gameId = groupWireNames[channel] ?: channel,
                 groupKey = kg,
-                params = "",
+                params = GROUP_KEY_REVISION,
                 members = members.map { AgeInvite.Member(it.first, it.second) },
                 hostSigPub = me.sigPub,
-                issuedAt = now,
+                issuedAt = groupIssuedAt.getValue(channel),
                 expiresAt = now + INVITE_TTL_MS,
             )
         members.forEach { (nick, fp) ->
@@ -983,29 +1053,32 @@ class AgeScriptBridge(
                     // skipped for this announce, so an unaccepted key never enters the roster and never
                     // gets sealed to or verified against.
                     if (store.observe(from, parsed.identity) == AgeStore.Result.CONFLICT_KEY_FOR_NICK) {
-                        pendingIdent[from.lowercase()] = parsed.identity
-                        onIdentConflict(
-                            channel,
-                            from,
-                            AgeFingerprint.hex(AgeFingerprint.of(p, parsed.identity)),
-                            store.fingerprintForNick(from).orEmpty(),
-                        )
+                        holdIdentityConflict(channel, from, parsed.identity, line)
                         return true
                     }
                     if (activeChannel.isEmpty()) activeChannel = channel // first contact sets the game channel
                     val fp = AgeFingerprint.hex(AgeFingerprint.of(p, parsed.identity))
                     caps.addMember(channel, fp) // key off the ARRIVAL channel, not a stale one
                     if (!fp.equals(myFp, ignoreCase = true)) {
-                        val firstContact = roster.getOrPut(channel) { LinkedHashMap() }.put(fp, from) == null
-                        // A member may have enabled chat after our first IDENT without leaving IRC.
-                        // Send our identity before the invite so they can pin its signing key.
-                        // The roster bounds replies to one per peer until they leave.
-                        val firstChatContact = firstContact && channel in chatChannels && !isPmName(channel)
-                        val missedOurIdent = joinedSinceAnnounce[channel]?.contains(from.lowercase()) == true
-                        if (channel in announcedSelf &&
-                            (firstChatContact || (missedOurIdent && announcedBack.add("$channel\u0000$fp")))
+                        roster.getOrPut(channel) { LinkedHashMap() }[fp] = from
+                        val announcements = peerAnnouncements.getOrPut(channel) { HashMap() }
+                        val previous = announcements[fp]
+                        val fresh = previous == null || parsed.createdAt > previous
+                        val missed = joinedSinceAnnounce[channel]?.contains(from.lowercase()) == true
+                        if (fresh) announcements[fp] = parsed.createdAt
+                        if ((fresh && (channel in chatChannels || channel in pmPeers)) ||
+                            (missed && announcedBack.add("$channel\u0000$fp"))
                         ) {
-                            announceIdent(channel)
+                            if (channel in announcedSelf) announceIdent(channel)
+                        }
+                        if (fresh && previous != null) {
+                            invited.remove("$channel\u0000$fp")
+                            if (channel in pmPeers) {
+                                pmByNick[channel]?.takeIf { it.ratchet != null }?.let {
+                                    pmByNick.remove(channel)
+                                    pmByFp.remove(it.peerFp)
+                                }
+                            }
                         }
                         onChatPeer(channel, fp, from)
                         liveIdentFp[channel] = fp // a live IDENT: peer is online now with this exact key
@@ -1137,32 +1210,28 @@ class AgeScriptBridge(
         if (buf.any { it == null }) return // still reassembling
         inviteBufs.remove(id)
         val blob = runCatching { AgeCodec.unb64(buf.joinToString("")) }.getOrNull() ?: return
-        // Open under TOFU first: this only recovers the payload and proves the invite is self-consistent
-        // (validly signed by whatever key it names). The gameId we need to identify the channel's owner
-        // is inside the sealed blob, so authorisation happens after the open, below.
+        val senderPin = store.lookupByNick(from) ?: return
         val open =
             runCatching {
-                AgeInvite.open(p, me, myNick(), myFp, blob, null, System.currentTimeMillis())
+                AgeInvite.open(p, me, myNick(), myFp, blob, senderPin.sigPub, System.currentTimeMillis())
             }.getOrNull() ?: return
         if (open !is AgeInvite.Open.Ok) return
         val pl = open.payload
-        if (pl.gameId != channel || channel !in chatChannels) return
-        val senderPin = store.lookupByNick(from) ?: return
-        if (!p.constantTimeEquals(senderPin.sigPub, pl.hostSigPub)) return
+        if (normalizeChannel(pl.gameId) != channel || channel !in chatChannels) return
 
         // Authorise the key. The first key for a channel is trust-on-first-use, like identity
         // pinning; re-keying an established channel must come from its current minter or, for a
         // hostless chat channel, the elected owner, so a peer who has seen our IDENT can't
         // self-sign an invite and rotate us onto their key.
-        val hadKey = groupKeys.containsKey(pl.gameId)
-        val keyChanged = groupKeys[pl.gameId]?.let { !it.contentEquals(pl.groupKey) } ?: false
+        val hadKey = groupKeys.containsKey(channel)
+        val keyChanged = groupKeys[channel]?.let { !it.contentEquals(pl.groupKey) } ?: false
         if (hadKey && keyChanged) {
-            val fromMinter = keyMinter[pl.gameId]?.let { p.constantTimeEquals(it, pl.hostSigPub) } ?: false
+            val fromMinter = keyMinter[channel]?.let { p.constantTimeEquals(it, pl.hostSigPub) } ?: false
             val fromElectedOwner =
-                pl.gameId in chatChannels &&
+                channel in chatChannels &&
                     (
                         store
-                            .lookupByFingerprint(ownerOf(pl.gameId))
+                            .lookupByFingerprint(ownerOf(channel))
                             ?.sigPub
                             ?.let { p.constantTimeEquals(it, pl.hostSigPub) } == true
                     )
@@ -1170,34 +1239,44 @@ class AgeScriptBridge(
             // fingerprint's key wins, computed identically on both sides. Only rotates a key we
             // minted ourselves, only to a strictly lower fingerprint, and only one pinned in this
             // channel's roster by signing key.
-            val weMintedIt = keyMinter[pl.gameId]?.let { p.constantTimeEquals(it, me.sigPub) } ?: false
+            val weMintedIt = keyMinter[channel]?.let { p.constantTimeEquals(it, me.sigPub) } ?: false
             val fromLowerFpOpener =
-                pl.gameId !in chatChannels && weMintedIt &&
-                    (fpForSigPub(pl.gameId, pl.hostSigPub)?.let { it.lowercase() < myFp.lowercase() } == true)
+                channel !in chatChannels && weMintedIt &&
+                    (fpForSigPub(channel, pl.hostSigPub)?.let { it.lowercase() < myFp.lowercase() } == true)
             if (!fromMinter && !fromElectedOwner && !fromLowerFpOpener) return // unauthorised re-key: keep ours
         }
 
-        groupKeys[pl.gameId] = pl.groupKey
-        keyMinter[pl.gameId] = pl.hostSigPub
-        if (keyChanged) caps.resetChannel(pl.gameId) // rekey: rebuild on the new key before re-adding members
-        activeChannel = pl.gameId
-        pl.members.forEach { m -> if (store.lookupByFingerprint(m.fpHex) != null) caps.addMember(pl.gameId, m.fpHex) }
+        if (!keyChanged && hadKey && groupWireNames[channel] != pl.gameId) return
+        if (!acceptGroupKey(channel, pl.issuedAt, p.sha256(pl.groupKey))) return
+        groupKeys[channel] = pl.groupKey
+        groupIssuedAt[channel] = pl.issuedAt
+        groupWireNames[channel] = pl.gameId
+        if (allowLegacyGroupSend || pl.params == GROUP_KEY_REVISION) {
+            sendableGroups.add(channel)
+        } else {
+            sendableGroups.remove(channel)
+        }
+        keyMinter[channel] = pl.hostSigPub
+        if (keyChanged) caps.resetChannel(channel) // rekey: rebuild on the new key before re-adding members
+        activeChannel = channel
+        pl.members.forEach { m -> if (store.lookupByFingerprint(m.fpHex) != null) caps.addMember(channel, m.fpHex) }
         // Re-add everyone pinned on this channel, not just the invite's members: `members` never
         // includes the host, and a key-change adopt reset the sender keys learned from IDENTs.
         // Without them, messages from those senders are dropped as unknown.
-        roster[pl.gameId]?.keys?.forEach { fp -> if (store.lookupByFingerprint(fp) != null) caps.addMember(pl.gameId, fp) }
+        roster[channel]?.keys?.forEach { fp -> if (store.lookupByFingerprint(fp) != null) caps.addMember(channel, fp) }
         // Member the HOST too, mapped from the payload's hostSigPub through our pin store. The member
         // list and roster loops above can both miss the host: `members` structurally never contains
         // the sender, and a REJOINING player's roster was cleared by their own age.close on leaving,
         // while the host's fresh IDENT to them is suppressed by the announce-back dedup (same fp, so
         // `announcedBack` still holds their marker). Pins persist across leave/rejoin and app
         // restarts, so this recovers the host's signing key exactly when the wire cannot re-supply it.
-        store.fingerprintForSigPub(pl.hostSigPub)?.let { hostFp -> caps.addMember(pl.gameId, hostFp) }
+        store.fingerprintForSigPub(pl.hostSigPub)?.let { hostFp -> caps.addMember(channel, hostFp) }
         // table is now keyed for us; nudge the script so any waiting view refreshes.
-        raiseSignal("SIGNAL:AGE_READY", mapOf("chan" to pl.gameId), emptyList())
+        raiseSignal("SIGNAL:AGE_READY", mapOf("chan" to channel), emptyList())
     }
 
     private companion object {
+        const val GROUP_KEY_REVISION = "motd/group-key/v1"
         const val INVITE_TTL_MS = 6L * 60 * 60 * 1000 // 6h
     }
 }

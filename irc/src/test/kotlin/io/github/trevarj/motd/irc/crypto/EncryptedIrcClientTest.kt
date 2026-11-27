@@ -143,6 +143,52 @@ class EncryptedIrcClientTest {
             }
         }
 
+    @Test
+    fun decryptsAnAgeEchoInsideALiveLabeledResponse(): Unit =
+        runBlocking {
+            val scope = CoroutineScope(coroutineContext + SupervisorJob())
+            val wire = FakeTransport()
+            val client =
+                IrcClient(
+                    IrcClientConfig("irc.example", 6697, true, "alice", "alice", "Alice"),
+                    wire.factory(),
+                    scope,
+                    ageConfiguration =
+                        AgeChatConfiguration(
+                            enabled = { it == "#secure" },
+                            generation = { 0 },
+                            readIdentity = { null },
+                            saveIdentity = {},
+                            readPins = { null },
+                            savePins = {},
+                        ),
+                )
+            try {
+                withTimeout(5_000) {
+                    client.start()
+                    val caps = "message-tags batch labeled-response echo-message"
+                    wire.feed(":srv CAP * LS :$caps")
+                    wire.feed(":srv CAP alice ACK :$caps")
+                    wire.feed(":srv 001 alice :Welcome")
+                    client.state.first { it is IrcClientState.Ready }
+
+                    assertTrue(client.sendMessage("#secure", "AGE echo", null, "secure-label"))
+                    val encrypted = IrcMessage.parse(wire.sent.last()).params.last()
+                    wire.feed("@label=secure-label :srv BATCH +secure labeled-response")
+                    wire.feed("@batch=secure :alice!u@h PRIVMSG #secure :$encrypted")
+                    wire.feed(":srv BATCH -secure")
+                    val echo = nextChat(client)
+                    assertEquals("AGE echo", echo.text)
+                    assertTrue(echo.encrypted)
+                    assertTrue(echo.isSelf)
+                    assertEquals("secure-label", echo.ctx.label)
+                }
+            } finally {
+                client.stop()
+                scope.cancel()
+            }
+        }
+
     private suspend fun nextChat(client: IrcClient): IrcEvent.ChatMessage {
         while (true) {
             val event = client.criticalEvents.receive()

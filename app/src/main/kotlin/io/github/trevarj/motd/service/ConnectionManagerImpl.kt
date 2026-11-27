@@ -2175,11 +2175,17 @@ class ConnectionManagerImpl
                     ageConfiguration =
                         AgeChatConfiguration(
                             enabled = { target -> chatEncryptionKeys.selection(row.id, target).mode == SecureChatMode.AGE },
-                            generation = { chatEncryptionKeys.ageGeneration(row.id) },
+                            generation = { target -> chatEncryptionKeys.ageGeneration(row.id, target) },
                             readIdentity = { chatEncryptionKeys.readAgeIdentity(row.id) },
                             saveIdentity = { chatEncryptionKeys.saveAgeIdentity(row.id, it) },
                             readPins = { chatEncryptionKeys.readAgePins(row.id) },
                             savePins = { chatEncryptionKeys.saveAgePins(row.id, it) },
+                            initializeSequence = { chatEncryptionKeys.initializeAgeSequence(row.id, it) },
+                            claimSequence = { chatEncryptionKeys.claimAgeSequence(row.id) },
+                            acceptGroupKey = { channel, issuedAt, digest ->
+                                chatEncryptionKeys.acceptAgeGroupKey(row.id, channel, issuedAt, digest)
+                            },
+                            lastGroupKeyTime = { chatEncryptionKeys.ageGroupKeyTime(row.id, it) },
                         ),
                 ),
                 proxyResolution.release,

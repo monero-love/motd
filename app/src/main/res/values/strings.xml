@@ -2845,6 +2845,11 @@
     <string name="secure_chat_age_disable">Disable +AGE</string>
     <string name="secure_chat_age_identity">Your +AGE identity %1$s</string>
     <string name="secure_chat_age_peer">Pinned peer identity %1$s</string>
+    <string name="secure_chat_age_conflict">%1$s has a different +AGE identity. Compare the new fingerprint with them outside IRC before trusting it.</string>
+    <string name="secure_chat_age_previous_identity">Previous fingerprint %1$s</string>
+    <string name="secure_chat_age_new_identity">New fingerprint %1$s</string>
+    <string name="secure_chat_age_trust_verified">Trust verified identity</string>
+    <string name="secure_chat_age_keep_identity">Keep previous identity</string>
     <string name="secure_chat_agm_description">AES-256-GCM (+AGM). Share the key and compare the safety number outside IRC.</string>
     <string name="secure_chat_fingerprint">Safety number %1$s</string>
     <string name="secure_chat_key">Base64 encryption key</string>

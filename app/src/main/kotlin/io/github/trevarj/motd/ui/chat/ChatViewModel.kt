@@ -84,6 +84,7 @@ import io.github.trevarj.motd.diagnostics.DiagnosticLogger
 import io.github.trevarj.motd.irc.client.HistoryAvailability
 import io.github.trevarj.motd.irc.client.IrcClient
 import io.github.trevarj.motd.irc.client.canSendReactionTags
+import io.github.trevarj.motd.irc.crypto.age.AgeIdentityConflict
 import io.github.trevarj.motd.irc.event.IrcClientState
 import io.github.trevarj.motd.irc.format.plainIrcText
 import io.github.trevarj.motd.irc.proto.IrcIdentityRules
@@ -359,6 +360,16 @@ class ChatViewModel
         contentPreviewPrefs: ContentPreviewPrefs,
         private val readAloudController: ReadAloudController,
     ) : ViewModel() {
+        internal fun ageIdentityConflicts(networkId: Long) = connectionManager.clientFor(networkId)?.ageIdentityConflicts
+
+        internal suspend fun resolveAgeIdentityConflict(
+            networkId: Long,
+            conflict: AgeIdentityConflict,
+            trust: Boolean,
+        ) {
+            withContext(Dispatchers.IO) { connectionManager.clientFor(networkId)?.resolveAgeIdentityConflict(conflict, trust) }
+        }
+
         internal suspend fun beginAgeConversation(
             networkId: Long,
             target: String,

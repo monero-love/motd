@@ -4,8 +4,11 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.AtomicFile
+import io.github.trevarj.motd.irc.crypto.age.AgeChannel
+import io.github.trevarj.motd.irc.crypto.age.acceptsAgeGroupKeyVersion
 import java.io.File
 import java.io.FileNotFoundException
+import java.nio.ByteBuffer
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.util.Base64
@@ -50,7 +53,10 @@ internal class ChatEncryptionKeys(
         }
     }
 
-    fun ageGeneration(networkId: Long): Long = ageGenerations[networkId] ?: 0L
+    fun ageGeneration(
+        networkId: Long,
+        target: String,
+    ): Long = ageGenerations[networkId to target] ?: 0L
 
     fun saveAgm(
         networkId: Long,
@@ -86,7 +92,7 @@ internal class ChatEncryptionKeys(
         val priorMode = runCatching { selection(networkId, target).mode }.getOrNull()
         saveRecord(networkId, target, selected.encode())
         if (priorMode != selected.mode && (priorMode == SecureChatMode.AGE || selected.mode == SecureChatMode.AGE)) {
-            ageGenerations[networkId] = ageGeneration(networkId) + 1
+            ageGenerations[networkId to target] = ageGeneration(networkId, target) + 1
         }
     }
 
@@ -103,6 +109,68 @@ internal class ChatEncryptionKeys(
         networkId: Long,
         data: ByteArray,
     ) = saveRecord(networkId, AGE_PINS, data)
+
+    fun initializeAgeSequence(
+        networkId: Long,
+        newIdentity: Boolean,
+    ): Boolean =
+        synchronized(lock) {
+            val existing = readRecord(networkId, AGE_SEQUENCE)
+            if (existing != null) {
+                require(existing.size == 5)
+                return@synchronized existing[0] == 1.toByte()
+            }
+            val record = ByteBuffer.allocate(5).put(if (newIdentity) 1.toByte() else 0.toByte()).putInt(0)
+            saveRecord(networkId, AGE_SEQUENCE, record.array())
+            newIdentity
+        }
+
+    fun claimAgeSequence(networkId: Long): Int =
+        synchronized(lock) {
+            val data = checkNotNull(readRecord(networkId, AGE_SEQUENCE))
+            require(data.size == 5)
+            val record = ByteBuffer.wrap(data)
+            val stored = record.getInt(1)
+            require(stored >= 0)
+            val next = maxOf(stored, AgeChannel.initialSendSeq(System.currentTimeMillis()))
+            check(next < Int.MAX_VALUE)
+            record.putInt(1, next + 1)
+            saveRecord(networkId, AGE_SEQUENCE, data)
+            next
+        }
+
+    fun ageGroupKeyTime(
+        networkId: Long,
+        channel: String,
+    ): Long = readRecord(networkId, "$AGE_GROUP_KEY$channel")?.let { ByteBuffer.wrap(it).long } ?: 0L
+
+    fun acceptAgeGroupKey(
+        networkId: Long,
+        channel: String,
+        issuedAt: Long,
+        digest: ByteArray,
+    ): Boolean =
+        synchronized(lock) {
+            require(digest.size == 32)
+            val target = "$AGE_GROUP_KEY$channel"
+            val record = readRecord(networkId, target)
+            if (record != null) {
+                require(record.size == 40)
+                val previous = ByteBuffer.wrap(record).long
+                if (!acceptsAgeGroupKeyVersion(previous, record.copyOfRange(8, 40), issuedAt, digest)) return@synchronized false
+                if (issuedAt == previous) return@synchronized true
+            }
+            saveRecord(
+                networkId,
+                target,
+                ByteBuffer
+                    .allocate(40)
+                    .putLong(issuedAt)
+                    .put(digest)
+                    .array(),
+            )
+            true
+        }
 
     private fun readRecord(
         networkId: Long,
@@ -179,12 +247,14 @@ internal class ChatEncryptionKeys(
 
     private companion object {
         val lock = Any()
-        val ageGenerations = ConcurrentHashMap<Long, Long>()
+        val ageGenerations = ConcurrentHashMap<Pair<Long, String>, Long>()
         const val ALIAS = "motd-secure-chat-v1"
         const val TRANSFORMATION = "AES/GCM/NoPadding"
         const val AGE_TARGET = "\u0000AGE:"
         const val AGE_IDENTITY = "\u0000AGE identity"
         const val AGE_PINS = "\u0000AGE pins"
+        const val AGE_SEQUENCE = "\u0000AGE sequence"
+        const val AGE_GROUP_KEY = "\u0000AGE group key:"
         const val MAX_RECORD_BYTES = 1_048_576
     }
 }

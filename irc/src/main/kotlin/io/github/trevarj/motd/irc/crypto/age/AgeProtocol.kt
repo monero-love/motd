@@ -583,8 +583,8 @@ class AgeChannel(
     val nextSeq: Int get() = sendSeq
 
     /**
-     * True when [k] is the key this channel is already using. sendSeq restarts at zero on a newly
-     * constructed channel, so a rebuild on an unchanged key repeats (message key, nonce) pairs.
+     * True when [k] is the key this channel is already using. Keep the existing channel for an
+     * unchanged key so its receive replay checks remain in effect.
      */
     fun usesKey(k: ByteArray): Boolean = p.constantTimeEquals(key, k)
 
@@ -619,9 +619,12 @@ class AgeChannel(
      * Encrypt a move (opaque bytes from the game/.hex layer). Returns the AGE MSG body. Throws
      * [AgeException] once the seq space is used up, since wrapping would repeat nonces.
      */
-    fun encrypt(move: ByteArray): EncMessage {
-        if (sendSeq == Int.MAX_VALUE) throw AgeException("channel: seq space exhausted")
-        val seq = sendSeq++
+    fun encrypt(
+        move: ByteArray,
+        seq: Int = sendSeq,
+    ): EncMessage {
+        if (seq < sendSeq || seq == Int.MAX_VALUE) throw AgeException("channel: invalid sequence")
+        sendSeq = seq + 1
         val inner =
             AgeCodec
                 .Writer()
@@ -782,18 +785,20 @@ class AgeChannel(
         /** 2026-01-01T00:00:00Z. */
         private const val SEQ_EPOCH_MS = 1_767_225_600_000L
 
-        /**
-         * A starting seq from the clock: half-seconds since 2026, which lasts until 2060.
-         *
-         * A client that rejoins or restarts is sealed the same group key again, and its message key
-         * and nonce depend only on that key, its fingerprint, the epoch and the seq. Starting each
-         * instance at zero would repeat (key, nonce) pairs, and every receiver's replay guard would
-         * drop its messages. Started from the clock, an instance sends above anything an earlier one
-         * did, provided that one averaged fewer than two messages a second over its life.
-         */
+        /** HexDroid-compatible starting floor. Callers must durably reserve each outbound sequence. */
         fun initialSendSeq(nowMs: Long): Int = ((nowMs - SEQ_EPOCH_MS) / 500L).coerceIn(0L, Int.MAX_VALUE - 1L).toInt()
     }
 }
+
+/** Only a newer key or a reseal of the exact accepted version can be installed. */
+fun acceptsAgeGroupKeyVersion(
+    previousTime: Long,
+    previousDigest: ByteArray,
+    issuedAt: Long,
+    digest: ByteArray,
+): Boolean =
+    issuedAt > previousTime ||
+        (issuedAt == previousTime && java.security.MessageDigest.isEqual(previousDigest, digest))
 
 /**
  * Game invite: a payload signed by the host and sealed to the invitee, with the invitee's nick and
@@ -801,6 +806,8 @@ class AgeChannel(
  * the game id is unseen and that we are a member.
  */
 object AgeInvite {
+    private const val MAX_MEMBERS = 512
+    private const val CLOCK_SKEW_MS = 5L * 60 * 1000
     private val SIGN_TAG = "hexdroid/+AGE/invite-sign/v1".encodeToByteArray()
     private val AAD_TAG = "hexdroid/+AGE/invite-aad/v1".encodeToByteArray()
     const val VERSION = 1
@@ -845,6 +852,8 @@ object AgeInvite {
         val gk = r.bytes()
         val params = r.str()
         val n = r.u32()
+        // Every member needs at least two length words, even for empty values.
+        if (n !in 0..MAX_MEMBERS || n > r.bytesRemaining / 8) throw AgeException("invite: invalid roster size")
         val members = ArrayList<Member>(n)
         repeat(n) { members.add(Member(r.str(), r.str())) }
         return Payload(gameId, gk, params, members, r.bytes(), r.u64(), r.u64())
@@ -859,6 +868,7 @@ object AgeInvite {
         pl: Payload,
     ): ByteArray {
         require(pl.groupKey.size == 32) { "group key must be 32 bytes" }
+        require(pl.members.size <= MAX_MEMBERS) { "invite roster is too large" }
         val body = encodePayload(pl)
         val sig = p.sign(host.sigSeed, SIGN_TAG + body)
         val signed =
@@ -914,6 +924,9 @@ object AgeInvite {
         val r = AgeCodec.Reader(signed)
         val body = r.bytes()
         val sig = r.bytes()
+        if (expectedHostSigPub != null && !p.verify(expectedHostSigPub, SIGN_TAG + body, sig)) {
+            return Open.Rejected("bad host signature")
+        }
         val pl =
             try {
                 decodePayload(body)
@@ -925,9 +938,13 @@ object AgeInvite {
         if (expectedHostSigPub != null && !p.constantTimeEquals(expectedHostSigPub, pl.hostSigPub)) {
             return Open.Rejected("host key in invite != pinned host key")
         }
-        if (!p.verify(hostKey, SIGN_TAG + body, sig)) return Open.Rejected("bad host signature")
+        if (expectedHostSigPub == null && !p.verify(hostKey, SIGN_TAG + body, sig)) return Open.Rejected("bad host signature")
 
-        if (now > pl.expiresAt) return Open.Rejected("invite expired")
+        if (pl.issuedAt <= 0 || pl.issuedAt > now + CLOCK_SKEW_MS ||
+            pl.expiresAt < pl.issuedAt || now > pl.expiresAt
+        ) {
+            return Open.Rejected("invalid invite lifetime")
+        }
         if (pl.members.none { it.fpHex.equals(myFpHex, ignoreCase = true) }) {
             return Open.Rejected("not a listed member")
         }

@@ -341,6 +341,8 @@ object AgeCodec {
             return v
         }
 
+        val bytesRemaining: Int get() = buf.size - pos
+
         fun remaining(): ByteArray = buf.copyOfRange(pos, buf.size)
 
         fun atEnd(): Boolean = pos >= buf.size

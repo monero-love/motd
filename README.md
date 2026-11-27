@@ -125,7 +125,9 @@ Open **Secure chat** from the menu in a channel or private conversation.
 - **+AGE** uses HexDroid's automatic identity and session protocol. Enable it
   on both clients and compare the pinned peer identity out of band for private
   chats. If a private send fails while the handshake is starting, retry it
-  once the peer has enabled +AGE.
+  once the peer has enabled +AGE. After upgrading an existing MOTD identity,
+  sending to a +AGE channel may require the channel owner to update MOTD and
+  establish a fresh group key.
 
 Both modes encrypt IRC message bodies. IRC routing metadata and files uploaded
 through a separate file host are outside the chat encryption. MOTD keeps the

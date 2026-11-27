@@ -612,11 +612,21 @@ fun ChatScreen(
     val nickNormalizer = remember(identityRules) { identityRules::normalize }
     val secureRoom = state.buffer?.takeIf { it.type == BufferType.CHANNEL || it.type == BufferType.QUERY }
     var secureChatOpen by remember(secureRoom?.id) { mutableStateOf(false) }
+    val ageConflicts = secureRoom?.let { viewModel.ageIdentityConflicts(it.networkId)?.collectAsStateWithLifecycle()?.value }.orEmpty()
+    val roomConflicts =
+        remember(secureRoom?.ircTarget, ageConflicts, nickNormalizer) {
+            ageConflicts.filter { secureRoom != null && it.target == nickNormalizer(secureRoom.ircTarget) }
+        }
+    LaunchedEffect(secureRoom?.id, roomConflicts.isNotEmpty()) {
+        if (roomConflicts.isNotEmpty()) secureChatOpen = true
+    }
     if (secureChatOpen && secureRoom != null) {
         SecureChatDialog(
             secureRoom.networkId,
             nickNormalizer(secureRoom.ircTarget),
             query = secureRoom.type == BufferType.QUERY,
+            identityConflicts = roomConflicts,
+            onIdentityDecision = { conflict, trust -> viewModel.resolveAgeIdentityConflict(secureRoom.networkId, conflict, trust) },
             onAgeEnabled = { viewModel.beginAgeConversation(secureRoom.networkId, secureRoom.ircTarget) },
         ) { secureChatOpen = false }
     }

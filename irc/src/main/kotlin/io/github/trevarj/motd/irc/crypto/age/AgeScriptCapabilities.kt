@@ -38,6 +38,8 @@ class AgeScriptCapabilities(
     private val groupKeyFor: (channel: String) -> ByteArray?,
     private val send: (line: String) -> Unit,
     private val raiseSignal: (name: String, fields: Map<String, String>, args: List<String>) -> Unit,
+    private val gameIdFor: (String) -> String = { it },
+    private val claimSequence: (() -> Int)? = null,
 ) {
     private val channels = HashMap<String, AgeChannel>() // channel -> AgeChannel (keyed)
 
@@ -145,7 +147,7 @@ class AgeScriptCapabilities(
         channels[channel]?.let { return it }
         val k = groupKeyFor(channel) ?: return null // not yet established (invite pending)
         val firstSeq = maxOf(AgeChannel.initialSendSeq(System.currentTimeMillis()), seqFloor[channel] ?: 0)
-        val ch = AgeChannel(p, channel, me, myFp, groupKey = k, firstSeq = firstSeq)
+        val ch = AgeChannel(p, gameIdFor(channel), me, myFp, groupKey = k, firstSeq = firstSeq)
         channels[channel] = ch
         pendingMembers.remove(channel)?.forEach { fp -> keyFor(fp)?.let { (sig, _) -> ch.addMember(fp, sig) } }
         return ch
@@ -153,8 +155,7 @@ class AgeScriptCapabilities(
 
     /**
      * Drop the cached channel so the next access rebuilds it with the current group key. The
-     * caller must replace the key first: a rebuild restarts the sequence counter at zero, so an
-     * unchanged key repeats nonces and breaks GCM. Refused rather than assumed.
+     * caller must replace the key first so an unchanged key retains its replay checks.
      */
     fun resetChannel(channel: String) {
         val existing = channels[channel] ?: return
@@ -180,7 +181,7 @@ class AgeScriptCapabilities(
         text: String,
     ): String? {
         val ch = channelFor(channel) ?: return null
-        return runCatching { AgeWire.chat(ch.encrypt(text.encodeToByteArray())) }.getOrNull()
+        return runCatching { AgeWire.chat(ch.encrypt(text.encodeToByteArray(), claimSequence?.invoke() ?: ch.nextSeq)) }.getOrNull()
     }
 
     /** Decrypt an inbound `AGE CHAT` line on [channel] to (senderFpHex, plaintext), or null on any failure. */
