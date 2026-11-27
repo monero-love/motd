@@ -486,10 +486,12 @@ class AllMigrationsTest {
                     .addMigrations(*ALL_MIGRATIONS)
                     .build()
             try {
+                val history = migrated.messageDao().historyRowsForMerge(1)
                 assertEquals(
                     listOf("ordinary", "me: mention"),
-                    migrated.messageDao().historyRowsForMerge(1).map { it.text },
+                    history.map { it.text },
                 )
+                assertTrue(history.none { it.encrypted })
                 assertEquals(
                     listOf("me: mention"),
                     migrated.canonicalTimelineDao().pendingNotifications(10, window = Long.MAX_VALUE / 2, maxRows = Int.MAX_VALUE).map { it.text },
@@ -521,10 +523,10 @@ class AllMigrationsTest {
         const val DB_NAME = "all-migrations-test.db"
 
         /**
-         * Mirrors `version = 54` on `@Database`. Room's annotation is CLASS-retained, so the
+         * Mirrors `version = 55` on `@Database`. Room's annotation is CLASS-retained, so the
          * declared version cannot be read reflectively; the exported schema JSON is the runtime
          * witness for it instead.
          */
-        const val DECLARED_VERSION = 54
+        const val DECLARED_VERSION = 55
     }
 }

@@ -1560,7 +1560,7 @@ interface MessageDao {
     suspend fun failPending(eventIds: List<TimelineEventId>): Int
 
     @Query(
-        """UPDATE messages SET pendingLabel = :label, failed = 0
+        """UPDATE messages SET pendingLabel = :label, failed = 0, encrypted = 0
            WHERE id = :eventId AND isSelf = 1 AND failed = 1 AND msgid IS NULL""",
     )
     suspend fun beginRetry(
@@ -1591,6 +1591,12 @@ interface MessageDao {
         bufferId: Long,
         label: String,
     ): Int
+
+    @Query(
+        """UPDATE messages SET encrypted = 1
+           WHERE id = :eventId AND isSelf = 1 AND kind != 'REDACTED' AND encrypted = 0""",
+    )
+    suspend fun markOutgoingEncrypted(eventId: TimelineEventId)
 
     @Update
     suspend fun update(m: MessageEntity)

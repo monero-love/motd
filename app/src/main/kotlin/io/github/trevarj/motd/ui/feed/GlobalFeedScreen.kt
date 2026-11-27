@@ -601,6 +601,7 @@ private fun GlobalFeedLineRow(
                 kind = message.kind,
                 showSender = showSender,
                 isBot = message.isBot,
+                encrypted = message.encrypted,
                 hasMention = if (mentions) policy.mentionAttention(message, row.bufferType == BufferType.QUERY) else message.hasMention,
                 highlightNick = message.highlightNick,
                 highlightCaseMapping = message.highlightCaseMapping,

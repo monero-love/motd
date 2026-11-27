@@ -176,7 +176,7 @@ internal class AgmSession(
                 opened.text
             }
         if (replay) return null
-        return clear?.let { message.copy(params = listOf(message.params.first(), it)) } ?: message
+        return clear?.let { message.copy(params = listOf(message.params.first(), it), encrypted = true) } ?: message
     }
 
     private fun context(

@@ -24,10 +24,11 @@ class AgeChatSessionTest {
     ) {
         var identity: ByteArray? = null
         var pins: ByteArray? = null
+        var enabled = true
         val session =
             AgeChatSession(
                 AgeChatConfiguration(
-                    enabled = { it == target },
+                    enabled = { enabled && it == target },
                     generation = { 0 },
                     readIdentity = { identity },
                     saveIdentity = { identity = it },
@@ -71,6 +72,26 @@ class AgeChatSessionTest {
     }
 
     @Test
+    fun negotiatesGroupKeyWhenExistingChannelMembersEnableAgeAtDifferentTimes() {
+        val primitives = BouncyCastleAgePrimitives()
+        val aliceIdentity = AgeIdentity.generate(primitives).serialize()
+        val bobIdentity = AgeIdentity.generate(primitives).serialize()
+        for (firstNick in listOf("alice", "bob")) {
+            val alice = Peer("alice", "#secure").apply { identity = aliceIdentity }
+            val bob = Peer("bob", "#secure").apply { identity = bobIdentity }
+            val (first, second) = if (firstNick == alice.nick) alice to bob else bob to alice
+            second.enabled = false
+
+            exchange(first, second, first.session.begin(first.target, first.nick, rules))
+            second.enabled = true
+            exchange(second, first, second.session.begin(second.target, second.nick, rules))
+
+            assertDelivery(first, second, "message from the first member to enable AGE")
+            assertDelivery(second, first, "reply from the second member to enable AGE")
+        }
+    }
+
+    @Test
     fun rejectsDifferentKeysForPinnedPeersEvenIfTheyHaveAnotherKnownIdentity() {
         val primitives = BouncyCastleAgePrimitives()
         val pins = AgeStore(primitives)
@@ -98,6 +119,7 @@ class AgeChatSessionTest {
                 receiver.session.incoming(it.copy(source = Prefix(sender.nick)), receiver.nick, rules).event
             }
         assertEquals(listOf(text), events.map { it.params.last() })
+        assertTrue(events.single().encrypted)
         assertNull(receiver.session.incoming(plan.frames.last().copy(source = Prefix(sender.nick)), receiver.nick, rules).event)
     }
 

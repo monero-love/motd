@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Done
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ColorScheme
@@ -458,6 +459,7 @@ fun MessageBubble(
     trailingContent: (@Composable (Color) -> Unit)? = null,
     // Native nickname text coordinates and visible height in pixels; omitted when no nick is shown.
     onSenderPositioned: ((LayoutCoordinates, Int) -> Unit)? = null,
+    encrypted: Boolean = false,
 ) {
     // Production timelines pass a string from one list-scoped formatter. The fallback keeps
     // previews/direct callers source-compatible without making every real row query system time
@@ -488,6 +490,7 @@ fun MessageBubble(
                 networkId = networkId,
                 text = text,
                 formattedTime = displayedTime,
+                encrypted = encrypted,
                 isSelf = isSelf,
                 isBot = isBot,
                 nickColors = nickColors,
@@ -530,6 +533,7 @@ fun MessageBubble(
                 displaySender = displaySender,
                 text = text,
                 formattedTime = displayedTime,
+                encrypted = encrypted,
                 isSelf = isSelf,
                 isBot = isBot,
                 nickColors = nickColors,
@@ -584,6 +588,7 @@ fun MessageBubble(
             networkId = networkId,
             text = text,
             formattedTime = displayedTime,
+            encrypted = encrypted,
             isSelf = isSelf,
             isBot = isBot,
             kind = kind,
@@ -636,6 +641,7 @@ fun MessageBubble(
             senderAccount = senderAccount,
             text = text,
             formattedTime = displayedTime,
+            encrypted = encrypted,
             isSelf = isSelf,
             isBot = isBot,
             kind = kind,
@@ -914,14 +920,13 @@ fun MessageBubble(
                         ).let { if (selecting) it else it.withoutPreviewUrls(mediaUrls, audioPreviewUrls) }
                     }
                 if (body.isNotBlank()) {
-                    FoolBodyText(
+                    MessageBodyText(
                         text = body,
-                        concealment = LocalFoolBodyConcealment.current,
                         onLinkLongPress = onLongPress,
                         onSenderLongClick = onSenderLongClick,
                         onMentionLongClick = onMentionLongClick,
                         color = bodyColor,
-                        style = MaterialTheme.typography.bodyLarge,
+                        linkColor = linkColor,
                         modifier = bodyModifier,
                     )
                 }
@@ -992,6 +997,7 @@ fun MessageBubble(
                     pending = pending,
                     failed = failed,
                     contentColor = metadataColor,
+                    encrypted = encrypted,
                 )
                 if (LocalTimestampConfig.current.show) {
                     Text(
@@ -1026,6 +1032,7 @@ private fun ComfortableActionBubble(
     displaySender: String,
     text: String,
     formattedTime: String,
+    encrypted: Boolean,
     isSelf: Boolean,
     isBot: Boolean,
     nickColors: NickColorScheme,
@@ -1265,6 +1272,7 @@ private fun ComfortableActionBubble(
                         pending = pending,
                         failed = failed,
                         contentColor = metadataColor,
+                        encrypted = encrypted,
                     )
                     if (LocalTimestampConfig.current.show) {
                         Text(
@@ -1329,6 +1337,7 @@ private fun ActionMessageRow(
     networkId: Long?,
     text: String,
     formattedTime: String,
+    encrypted: Boolean,
     isSelf: Boolean,
     isBot: Boolean,
     nickColors: NickColorScheme,
@@ -1519,7 +1528,7 @@ private fun ActionMessageRow(
                 ) {
                     val metadataInk = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
                     val metadataColor = remember(metadataInk, contrastRow, normalPaintedRow, dimmed, failed, adjustPaletteReadability) { messageContentColor(metadataInk, contrastRow, dimmed, normalPaintedRow, failed || adjustPaletteReadability) }
-                    MessageStatusIcon(isSelf = isSelf, pending = pending, failed = failed, contentColor = metadataColor)
+                    MessageStatusIcon(isSelf = isSelf, pending = pending, failed = failed, contentColor = metadataColor, encrypted = encrypted)
                     if (LocalTimestampConfig.current.show) {
                         Text(
                             text = formattedTime,
@@ -1753,6 +1762,7 @@ private fun TwoLineMessageRow(
     senderAccount: String?,
     text: String,
     formattedTime: String,
+    encrypted: Boolean,
     isSelf: Boolean,
     isBot: Boolean,
     kind: MessageKind,
@@ -1897,7 +1907,7 @@ private fun TwoLineMessageRow(
                 ) {
                     val metadataInk = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
                     val metadataColor = remember(metadataInk, contrastRow, normalPaintedRow, dimmed, failed, adjustPaletteReadability) { messageContentColor(metadataInk, contrastRow, dimmed, normalPaintedRow, failed || adjustPaletteReadability) }
-                    MessageStatusIcon(isSelf = isSelf, pending = pending, failed = failed, contentColor = metadataColor)
+                    MessageStatusIcon(isSelf = isSelf, pending = pending, failed = failed, contentColor = metadataColor, encrypted = encrypted)
                     if (LocalTimestampConfig.current.show) {
                         Text(
                             text = formattedTime,
@@ -1921,6 +1931,9 @@ private fun TwoLineMessageRow(
                         top = if (showSender) spacing.bubbleInnerVPad else 0.dp,
                     ).testTag("message_two_line_body"),
         ) {
+            if (!showSender && encrypted) {
+                EncryptedMessageShield(bodyColor, Modifier.align(Alignment.End))
+            }
             reply?.let {
                 ReplyMiniBubble(it, nickColors, onReplyClick, contrastRow, dimmed)
             }
@@ -1986,14 +1999,13 @@ private fun TwoLineMessageRow(
                         ).let { if (selecting) it else it.withoutPreviewUrls(mediaUrls, audioPreviewUrls) }
                     }
                 if (richBody.isNotBlank()) {
-                    FoolBodyText(
+                    MessageBodyText(
                         text = richBody,
-                        concealment = LocalFoolBodyConcealment.current,
                         onLinkLongPress = onLongPress,
                         onSenderLongClick = onSenderLongClick,
                         onMentionLongClick = onMentionLongClick,
                         color = bodyColor,
-                        style = MaterialTheme.typography.bodyLarge,
+                        linkColor = linkColor,
                     )
                 }
             }
@@ -2099,8 +2111,21 @@ internal fun statusMorph(
         else -> null
     }
 
+@Composable
+private fun EncryptedMessageShield(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Icon(
+        Icons.Filled.Shield,
+        contentDescription = stringResource(R.string.secure_chat_message_encrypted),
+        modifier = modifier.padding(end = 3.dp).size(12.dp),
+        tint = color,
+    )
+}
+
 /**
- * Renders the single leading status glyph (clock / cross / sent-check) for the timestamp row.
+ * Renders the delivery status glyph (clock / cross / sent-check) for the timestamp row.
  *
  * A row that actually transitions morphs in place through one Lottie node; everything else -- fresh
  * and scrollback rows, animations-off, a failure retried back to pending -- keeps the static vector
@@ -2114,7 +2139,9 @@ internal fun MessageStatusIcon(
     pending: Boolean,
     failed: Boolean,
     contentColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    encrypted: Boolean = false,
 ) {
+    if (encrypted) EncryptedMessageShield(contentColor)
     val status = messageStatus(isSelf, pending, failed)
     if (status == MsgStatus.NONE) return
 

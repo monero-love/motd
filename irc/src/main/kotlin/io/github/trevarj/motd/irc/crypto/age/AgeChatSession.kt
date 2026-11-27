@@ -117,7 +117,7 @@ internal class AgeChatSession(
             if (!isEnabled(peer, rules)) return Incoming(emptyList(), message)
             if (fromSelf) {
                 val echo = echoes.remove(rules.normalize(peer) to wire)
-                return Incoming(emptyList(), echo?.let { message.copy(params = listOf(rawTarget, it)) })
+                return Incoming(emptyList(), echo?.let { message.copy(params = listOf(rawTarget, it), encrypted = true) })
             }
             val session = connect(peer, rules)
             delivered = null
@@ -130,7 +130,11 @@ internal class AgeChatSession(
                     }
 
                     clear != null && clear.second.none { it == '\r' || it == '\n' || it == '\u0000' } -> {
-                        message.copy(source = message.source.copy(nick = clear.first), params = listOf(rawTarget, clear.second))
+                        message.copy(
+                            source = message.source.copy(nick = clear.first),
+                            params = listOf(rawTarget, clear.second),
+                            encrypted = true,
+                        )
                     }
 
                     else -> {

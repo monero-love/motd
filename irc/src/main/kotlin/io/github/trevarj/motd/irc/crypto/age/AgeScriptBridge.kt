@@ -996,16 +996,15 @@ class AgeScriptBridge(
                     val fp = AgeFingerprint.hex(AgeFingerprint.of(p, parsed.identity))
                     caps.addMember(channel, fp) // key off the ARRIVAL channel, not a stale one
                     if (!fp.equals(myFp, ignoreCase = true)) {
-                        roster.getOrPut(channel) { LinkedHashMap() }[fp] = from
-                        // Reciprocal identity exchange for every AGE channel we're active on (chat AND game).
-                        // Only for a peer who joined AFTER our last IDENT here: they are the only ones who
-                        // could have missed it. A peer already present when we announced has our identity,
-                        // and answering them would just duplicate it on the wire. Without this exchange at
-                        // all, a late joiner on a game channel deadlocks: the host lacks the joiner (=> not
-                        // in the invite member list => invite rejected) or the joiner lacks the host (=> the
-                        // host's state is dropped as an unknown sender).
+                        val firstContact = roster.getOrPut(channel) { LinkedHashMap() }.put(fp, from) == null
+                        // A member may have enabled chat after our first IDENT without leaving IRC.
+                        // Send our identity before the invite so they can pin its signing key.
+                        // The roster bounds replies to one per peer until they leave.
+                        val firstChatContact = firstContact && channel in chatChannels && !isPmName(channel)
                         val missedOurIdent = joinedSinceAnnounce[channel]?.contains(from.lowercase()) == true
-                        if (channel in announcedSelf && missedOurIdent && announcedBack.add("$channel\u0000$fp")) {
+                        if (channel in announcedSelf &&
+                            (firstChatContact || (missedOurIdent && announcedBack.add("$channel\u0000$fp")))
+                        ) {
                             announceIdent(channel)
                         }
                         onChatPeer(channel, fp, from)

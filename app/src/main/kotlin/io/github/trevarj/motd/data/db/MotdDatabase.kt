@@ -39,7 +39,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         MemberEntity::class,
         DccTransferEntity::class,
     ],
-    version = 54,
+    version = 55,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -1186,6 +1186,13 @@ val MIGRATION_53_54 =
         }
     }
 
+val MIGRATION_54_55 =
+    object : Migration(54, 55) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE messages ADD COLUMN encrypted INTEGER NOT NULL DEFAULT 0")
+        }
+    }
+
 /**
  * The complete registered upgrade path, single-sourced so the runtime builder (DbModule) and the
  * migration tests cannot drift apart.
@@ -1252,6 +1259,7 @@ val ALL_MIGRATIONS: Array<Migration> =
         MIGRATION_51_52,
         MIGRATION_52_53,
         MIGRATION_53_54,
+        MIGRATION_54_55,
     )
 
 private fun legacyReactionNormalizedSender(column: String): String = "replace(replace(replace(replace(lower($column), '[', '{'), ']', '}'), '\\', '|'), '~', '^')"

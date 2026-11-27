@@ -505,6 +505,7 @@ data class TimelineEventEntity(
     /** Process-session owner prevents startup recovery from releasing an active presentation. */
     val notificationClaimOwner: String? = null,
     val soundHandled: Boolean = false,
+    @ColumnInfo(defaultValue = "0") val encrypted: Boolean = false,
 )
 
 /** Compatibility name retained while presentation callers migrate to canonical event ids. */

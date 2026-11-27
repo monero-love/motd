@@ -119,6 +119,7 @@ internal fun CompactMessageRow(
     sourceWrapper: (@Composable (content: @Composable () -> Unit) -> Unit)? = null,
     trailingContent: (@Composable (Color) -> Unit)? = null,
     onSenderPositioned: ((LayoutCoordinates, Int) -> Unit)? = null,
+    encrypted: Boolean = false,
 ) {
     val actionsLabel = stringResource(R.string.chat_bubble_actions)
     val selecting = LocalMessageSelection.current != null
@@ -214,6 +215,21 @@ internal fun CompactMessageRow(
             ).let { if (selecting) it else it.withoutPreviewUrls(mediaUrls, audioPreviewUrls) }
         }
 
+    val concealment = LocalFoolBodyConcealment.current
+    val blockStart =
+        remember(text, line, selecting, concealment.concealed) {
+            if (selecting || concealment.concealed || !text.hasMultipleMessageLines()) {
+                null
+            } else {
+                line
+                    .getStringAnnotations(FOOL_BODY_RANGE, 0, line.length)
+                    .firstOrNull()
+                    ?.start
+                    ?.takeIf { it < line.length }
+            }
+        }
+    val heading = blockStart?.let { line.subSequence(0, it) } ?: line
+
     MessagePaintedContent(
         modifier =
             modifier
@@ -239,8 +255,8 @@ internal fun CompactMessageRow(
 
         Row(verticalAlignment = Alignment.Top) {
             FoolBodyText(
-                text = line,
-                concealment = LocalFoolBodyConcealment.current,
+                text = heading,
+                concealment = concealment,
                 onLinkLongPress = onLongPress,
                 onSenderLongClick = onSenderLongClick,
                 onMentionLongClick = onMentionLongClick,
@@ -270,7 +286,7 @@ internal fun CompactMessageRow(
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
                 val metadataInk = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
                 val metadataColor = remember(metadataInk, contrastRow, normalPaintedRow, dimmed, failed, adjustPaletteReadability) { messageContentColor(metadataInk, contrastRow, dimmed, normalPaintedRow, failed || adjustPaletteReadability) }
-                MessageStatusIcon(isSelf = isSelf, pending = pending, failed = failed, contentColor = metadataColor)
+                MessageStatusIcon(isSelf = isSelf, pending = pending, failed = failed, contentColor = metadataColor, encrypted = encrypted)
                 if (LocalTimestampConfig.current.show) {
                     Text(
                         text = formattedTime,
@@ -279,6 +295,17 @@ internal fun CompactMessageRow(
                     )
                 }
             }
+        }
+
+        if (blockStart != null) {
+            MessageBodyText(
+                text = line.subSequence(blockStart, line.length),
+                color = bodyColor,
+                linkColor = linkColor,
+                onLinkLongPress = onLongPress,
+                onSenderLongClick = onSenderLongClick,
+                onMentionLongClick = onMentionLongClick,
+            )
         }
 
         mediaUrls.forEachIndexed { index, url ->

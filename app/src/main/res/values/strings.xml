@@ -2837,6 +2837,9 @@
     <string name="secure_chat_mode_off">Encryption is off</string>
     <string name="secure_chat_use_saved_agm">Use saved +AGM key</string>
     <string name="secure_chat_encrypted_age_message">Encrypted +AGE message</string>
+    <string name="secure_chat_message_encrypted">Encrypted message</string>
+    <string name="chat_show_as_text">Show as text</string>
+    <string name="chat_show_as_block">Show as block</string>
     <string name="secure_chat_age_description">HexDroid +AGE uses automatic keys. For a private chat, wait for your peer to enable it too, then retry any message that could not be sent.</string>
     <string name="secure_chat_age_enable">Enable +AGE</string>
     <string name="secure_chat_age_disable">Disable +AGE</string>

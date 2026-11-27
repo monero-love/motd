@@ -3282,30 +3282,33 @@ class ConnectionManagerImpl
                 eventIds = eventIds,
                 write = { index ->
                     val item = planned[index]
-                    if (scheduled != null) {
-                        val accepted =
-                            client.sendGuardedMessage(scheduled.message.target, item.chunk.wireText, item.label) {
+                    var encrypted = false
+                    val accepted =
+                        if (scheduled != null) {
+                            client.sendGuardedMessage(
+                                scheduled.message.target,
+                                item.chunk.wireText,
+                                item.label,
+                                onSent = { encrypted = it },
+                            ) {
                                 scheduled.blocked = scheduledWriteBlock(scheduled, client, ready.nick)
                                 scheduled.blocked == null
                             }
-                        if (accepted) scheduled.wrote = true
-                        return@transmitDurableOutgoingPlan if (accepted) {
-                            ImmediateWireAcceptance.ACCEPTED
                         } else {
-                            ImmediateWireAcceptance.DISCONNECTED
+                            client.sendMessage(
+                                target = buffer.ircTarget,
+                                text = item.chunk.wireText,
+                                replyToMsgid = replyToMsgid,
+                                label = item.label,
+                                forceLegacy = forceLegacy,
+                                channelContext = channelContext,
+                                clientTags = outgoingClientTags(item.chunk.kind, item.chunk.wireText),
+                                onSent = { encrypted = it },
+                            )
                         }
-                    }
-                    if (
-                        client.sendMessage(
-                            target = buffer.ircTarget,
-                            text = item.chunk.wireText,
-                            replyToMsgid = replyToMsgid,
-                            label = item.label,
-                            forceLegacy = forceLegacy,
-                            channelContext = channelContext,
-                            clientTags = outgoingClientTags(item.chunk.kind, item.chunk.wireText),
-                        )
-                    ) {
+                    if (accepted) {
+                        scheduled?.wrote = true
+                        if (encrypted) eventProcessor.markOutgoingEncrypted(eventIds[index])
                         ImmediateWireAcceptance.ACCEPTED
                     } else {
                         ImmediateWireAcceptance.DISCONNECTED

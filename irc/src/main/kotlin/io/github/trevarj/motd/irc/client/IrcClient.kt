@@ -1055,6 +1055,7 @@ class IrcClient(
                 source = first.source ?: tree.opening.source,
                 command = command,
                 params = listOf(target, combined.toString()),
+                encrypted = messages.all { it.encrypted },
             )
         return eventMapper.map(
             synthetic,
@@ -1604,14 +1605,16 @@ class IrcClient(
         forceLegacy: Boolean = false,
         channelContext: String? = null,
         clientTags: Map<String, String> = emptyMap(),
-    ): Boolean = sendChatMessage(target, text, replyToMsgid, label, forceLegacy, channelContext, clientTags)
+        onSent: (encrypted: Boolean) -> Unit = {},
+    ): Boolean = sendChatMessage(target, text, replyToMsgid, label, forceLegacy, channelContext, clientTags, onSent = onSent)
 
     suspend fun sendGuardedMessage(
         target: String,
         text: String,
         label: String,
+        onSent: (encrypted: Boolean) -> Unit = {},
         beforeWrite: suspend () -> Boolean,
-    ): Boolean = sendChatMessage(target, text, replyToMsgid = null, label = label, forceLegacy = true, beforeWrite = beforeWrite)
+    ): Boolean = sendChatMessage(target, text, replyToMsgid = null, label = label, forceLegacy = true, beforeWrite = beforeWrite, onSent = onSent)
 
     private suspend fun sendChatMessage(
         target: String,
@@ -1622,6 +1625,7 @@ class IrcClient(
         channelContext: String? = null,
         clientTags: Map<String, String> = emptyMap(),
         beforeWrite: (suspend () -> Boolean)? = null,
+        onSent: (encrypted: Boolean) -> Unit,
     ): Boolean {
         requireValidChatLabel(label)
         val t = transport ?: return false
@@ -1648,7 +1652,10 @@ class IrcClient(
                 labelTag?.let { put("label", it) }
             }
         val message = IrcMessage(tags = ageTags, command = "PRIVMSG", params = listOf(target, text))
-        sendAgeFrame(t, message, beforeWrite = beforeWrite)?.let { return it }
+        sendAgeFrame(t, message, beforeWrite = beforeWrite)?.let { sent ->
+            if (sent) onSent(true)
+            return sent
+        }
         val protected = protectChatMessage(message) ?: return false
         val encrypted = protected != message
         val plan =
@@ -1687,6 +1694,7 @@ class IrcClient(
                 }
             }
         }
+        onSent(encrypted)
         return true
     }
 

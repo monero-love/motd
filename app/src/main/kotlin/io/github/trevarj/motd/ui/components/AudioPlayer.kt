@@ -126,6 +126,7 @@ fun AudioAttachmentPlayers(
     sourceWrapper: (@Composable (index: Int, content: @Composable () -> Unit) -> Unit)? = null,
     trailingContent: (@Composable (Color) -> Unit)? = null,
     detailsEnabled: Boolean = true,
+    messageEncrypted: Boolean = false,
 ) {
     var expanded by remember(attachments) { mutableStateOf(false) }
     val visible = if (expanded) attachments else attachments.take(MAX_COLLAPSED_AUDIO_PLAYERS)
@@ -160,6 +161,7 @@ fun AudioAttachmentPlayers(
                         onTranscribe = onTranscribe,
                         onCancelTranscription = onCancelTranscription,
                         formattedTime = formattedTime,
+                        messageEncrypted = messageEncrypted,
                         pending = pending,
                         failed = failed,
                         onInspectCache = onInspectCache,
@@ -206,6 +208,7 @@ private fun AudioAttachmentPlayer(
     cacheStatus: AudioCacheStatus,
     dimmed: Boolean,
     formattedTime: String?,
+    messageEncrypted: Boolean,
     pending: Boolean,
     failed: Boolean,
     onInspectCache: (AudioAttachment) -> Unit,
@@ -396,7 +399,7 @@ private fun AudioAttachmentPlayer(
                     }
                     formattedTime?.let { time ->
                         Spacer(Modifier.width(6.dp))
-                        MessageStatusIcon(isSelf = origin?.isSelf == true, pending = pending, failed = failed, contentColor = if (failed) errorInk else playerInk)
+                        MessageStatusIcon(isSelf = origin?.isSelf == true, pending = pending, failed = failed, contentColor = if (failed) errorInk else playerInk, encrypted = messageEncrypted)
                         Text(
                             time,
                             style = MaterialTheme.typography.labelSmall,

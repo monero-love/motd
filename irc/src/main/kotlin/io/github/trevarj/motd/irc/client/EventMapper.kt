@@ -417,6 +417,7 @@ class EventMapper(
             isSelf = isSelf(msg.source),
             replyToMsgid = msg.replyReference(),
             isBot = "bot" in msg.tags,
+            encrypted = msg.encrypted,
         )
     }
 

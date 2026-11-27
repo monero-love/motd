@@ -957,6 +957,7 @@ class EventProcessor
                     ircFormattedText = ircFormattedText,
                     isSelf = sourceIsSelf,
                     isBot = e.isBot,
+                    encrypted = e.encrypted,
                     hasMention = hasMention,
                     highlightNick = st.selfNick.takeIf { capturesHighlight },
                     highlightCaseMapping =
@@ -1258,6 +1259,7 @@ class EventProcessor
                         kind = MessageKind.REDACTED,
                         text = tombstone,
                         ircFormattedText = null,
+                        encrypted = false,
                         hasMention = false,
                         highlightNick = null,
                         highlightCaseMapping = null,
@@ -4382,6 +4384,14 @@ class EventProcessor
                         }
                     }
                 }
+            }
+        }
+
+        suspend fun markOutgoingEncrypted(eventId: TimelineEventId) {
+            val networkId = networkIdForEvent(eventId) ?: return
+            sequencer.withNetwork(networkId) {
+                val event = messageDao.byCanonicalId(eventId) ?: return@withNetwork
+                messageDao.markOutgoingEncrypted(event.id)
             }
         }
 

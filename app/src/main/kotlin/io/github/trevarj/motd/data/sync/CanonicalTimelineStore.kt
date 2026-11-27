@@ -877,6 +877,7 @@ class CanonicalTimelineStore
                         existing.isSelf || incoming.isSelf
                     },
                 isBot = existing.isBot || incoming.isBot,
+                encrypted = redaction == null && (existing.encrypted || incoming.encrypted),
                 hasMention = redaction == null && (existing.hasMention || incoming.hasMention),
                 highlightNick = if (redaction == null) existing.highlightNick ?: incoming.highlightNick else null,
                 highlightCaseMapping =

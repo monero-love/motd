@@ -126,6 +126,51 @@ class MessageBubbleFooterUiTest {
     @get:Rule val compose = createComposeRule()
 
     @Test
+    fun multilineMessagePreservesLayoutAndLinksInBothViews() {
+        val density = mutableStateOf(LayoutDensity.COMFORTABLE)
+        val url = "https://example.test/dashboard"
+        val message = "⚠ Attention needed\n  Host: server-01\nOpen dashboard: $url"
+        compose.setContent {
+            Sample(sender = "alerts", isSelf = false, density = density.value, messageText = message)
+        }
+        val body = compose.onNodeWithText("Attention needed", substring = true, useUnmergedTree = true)
+        for (layout in LayoutDensity.entries) {
+            compose.runOnIdle { density.value = layout }
+
+            fun assertBody(monospace: Boolean) {
+                val input = body.textLayout().layoutInput
+                assertEquals(message, input.text.text)
+                assertEquals(monospace, input.style.fontFamily == androidx.compose.ui.text.font.FontFamily.Monospace)
+                val links = input.text.getLinkAnnotations(0, input.text.length)
+                assertEquals(url, (links.single().item as androidx.compose.ui.text.LinkAnnotation.Url).url)
+            }
+            assertBody(monospace = true)
+            compose.onNodeWithText("Show as text").performClick()
+            assertBody(monospace = false)
+            compose.onNodeWithText("Show as block").performClick()
+            assertBody(monospace = true)
+        }
+    }
+
+    @Test
+    fun encryptedMessageShowsShieldInEveryLayoutWithTimestampsHidden() {
+        val density = mutableStateOf(LayoutDensity.COMFORTABLE)
+        val encrypted = mutableStateOf(false)
+        compose.setContent {
+            Sample(isSelf = false, showSender = false, showTime = false, density = density.value, encrypted = encrypted.value)
+        }
+        val shield = compose.onNodeWithContentDescription("Encrypted message", useUnmergedTree = true)
+        shield.assertDoesNotExist()
+        for (layout in LayoutDensity.entries) {
+            compose.runOnIdle {
+                encrypted.value = true
+                density.value = layout
+            }
+            shield.assertIsDisplayed()
+        }
+    }
+
+    @Test
     @Config(sdk = [35])
     fun nativeBlurCoversAllBackingsAndIntensitiesWithoutBlurringForegroundOrChangingOff() {
         data class Case(
@@ -2627,6 +2672,8 @@ class MessageBubbleFooterUiTest {
         sentBubbleColor: ComfortableBubbleColor = ComfortableBubbleColor(),
         receivedBubbleColor: ComfortableBubbleColor = ComfortableBubbleColor(),
         adjustPaletteReadability: Boolean = false,
+        encrypted: Boolean = false,
+        messageText: String = BODY,
     ) {
         MotdTheme(
             dynamicColor = false,
@@ -2642,7 +2689,7 @@ class MessageBubbleFooterUiTest {
             Surface(Modifier.width(width).testTag("sample")) {
                 MessageBubble(
                     sender = sender,
-                    text = BODY,
+                    text = messageText,
                     timeMs = 0,
                     formattedTime = TIME,
                     isSelf = isSelf,
@@ -2652,6 +2699,7 @@ class MessageBubbleFooterUiTest {
                     onSenderClick = onSenderClick,
                     senderIsFriend = senderIsFriend,
                     failed = failed,
+                    encrypted = encrypted,
                 )
             }
         }

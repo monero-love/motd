@@ -36,13 +36,20 @@ class EncryptedIrcClientTest {
                     wire.feed(":srv 001 alice :Welcome")
                     wire.feed(":srv 376 alice :End of MOTD")
                     client.state.first { it is IrcClientState.Ready }
-                    assertTrue(client.sendMessage("#secure", "private channel message", null, "secure-test"))
+                    var sentEncrypted: Boolean? = null
+                    assertTrue(
+                        client.sendMessage("#secure", "private channel message", null, "secure-test", onSent = { sentEncrypted = it }),
+                    )
+                    assertEquals(true, sentEncrypted)
                     val body = IrcMessage.parse(wire.sent.last()).params.last()
                     assertFalse(body.contains("private channel message"))
                     assertEquals("private channel message", Agm.decrypt(body, key, "#secure")?.text)
                     assertTrue(client.sendIfConnected(IrcMessage(command = "NOTICE", params = listOf("#secure", "private notice"))))
                     assertEquals("private notice", Agm.decrypt(IrcMessage.parse(wire.sent.last()).params.last(), key, "#secure")?.text)
-                    assertTrue(client.sendMessage("#ordinary", "ordinary message", null, "ordinary-test"))
+                    assertTrue(
+                        client.sendMessage("#ordinary", "ordinary message", null, "ordinary-test", onSent = { sentEncrypted = it }),
+                    )
+                    assertEquals(false, sentEncrypted)
                     assertEquals("ordinary message", IrcMessage.parse(wire.sent.last()).params.last())
 
                     val query = Agm.query("bob", "ALICE")
@@ -54,7 +61,12 @@ class EncryptedIrcClientTest {
 
                     val encrypted = Agm.encrypt("message from a peer", key, "#secure")
                     wire.feed(":bob!u@h PRIVMSG #secure :$encrypted")
-                    assertEquals("message from a peer", nextChat(client).text)
+                    val channelMessage = nextChat(client)
+                    assertEquals("message from a peer", channelMessage.text)
+                    assertTrue(channelMessage.encrypted)
+
+                    wire.feed("@+encrypted=1 :bob!u@h PRIVMSG #secure :ordinary channel text")
+                    assertFalse(nextChat(client).encrypted)
 
                     wire.feed(":Bob!u@h PRIVMSG alice :${Agm.encrypt("private reply", pmKey, query)}")
                     val privateReply = nextChat(client)
@@ -108,7 +120,9 @@ class EncryptedIrcClientTest {
                     wire.feed(":srv 001 alice :Welcome")
                     wire.feed(":srv 376 alice :End of MOTD")
                     client.state.first { it is IrcClientState.Ready }
-                    assertTrue(client.sendMessage("#secure", "AGE message", null, "age-test"))
+                    var sentEncrypted: Boolean? = null
+                    assertTrue(client.sendMessage("#secure", "AGE message", null, "age-test", onSent = { sentEncrypted = it }))
+                    assertEquals(true, sentEncrypted)
                     assertTrue(
                         IrcMessage
                             .parse(wire.sent.last())

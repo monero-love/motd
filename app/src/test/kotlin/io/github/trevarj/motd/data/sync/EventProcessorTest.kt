@@ -183,6 +183,40 @@ class EventProcessorTest {
         }
 
     @Test
+    fun storesEncryptionForAuthenticatedIncomingAndWrittenOutgoingMessages() =
+        runTest {
+            processor.process(
+                networkId,
+                IrcEvent.ChatMessage(
+                    ctx = ctx(msgid = "encrypted"),
+                    kind = IrcEvent.ChatKind.PRIVMSG,
+                    source = Prefix("alice"),
+                    target = "#chan",
+                    text = "opened on this device",
+                    isSelf = false,
+                    replyToMsgid = null,
+                    encrypted = true,
+                ),
+            )
+            val bufferId = checkNotNull(db.bufferDao().byName(networkId, "#chan")).id
+            assertTrue(pagingList(bufferId).single().encrypted)
+
+            val outgoing =
+                processor
+                    .persistOutgoingPlan(
+                        bufferId = bufferId,
+                        sender = "me",
+                        events = listOf(OutgoingEventPlan("label", "outgoing", MessageKind.PRIVMSG)),
+                        replyToEventId = null,
+                        replyToMsgid = null,
+                    ).single()
+            assertFalse(checkNotNull(db.messageDao().byCanonicalId(outgoing.eventId)).encrypted)
+            processor.markOutgoingEncrypted(outgoing.eventId)
+            processor.confirmIfStillPending(bufferId, outgoing.label)
+            assertTrue(checkNotNull(db.messageDao().byCanonicalId(outgoing.eventId)).encrypted)
+        }
+
+    @Test
     fun bot_join_survives_roster_refresh_and_nick_change_but_not_a_new_session() =
         runTest {
             processor.process(networkId, IrcEvent.NamesStarted("#chan"))

@@ -162,6 +162,7 @@ import io.github.trevarj.motd.ui.components.SwipeToReplyContainer
 import io.github.trevarj.motd.ui.components.SystemEventPill
 import io.github.trevarj.motd.ui.components.botDisplayName
 import io.github.trevarj.motd.ui.components.dayStart
+import io.github.trevarj.motd.ui.components.hasMultipleMessageLines
 import io.github.trevarj.motd.ui.components.linkifiedBody
 import io.github.trevarj.motd.ui.components.rememberMessageTimeFormatter
 import io.github.trevarj.motd.ui.components.withoutPreviewUrls
@@ -2086,7 +2087,8 @@ private fun MessageRow(
     }
     val visibleUrls = richUrls?.gated(showImages, showLinkPreviews)
     val mediaUrls = visibleUrls?.mediaUrls.orEmpty()
-    val linkUrl = visibleUrls?.linkUrl
+    val hasMultilineBody = (msg.kind == MessageKind.PRIVMSG || msg.kind == MessageKind.NOTICE) && msg.text.hasMultipleMessageLines()
+    val linkUrl = visibleUrls?.linkUrl?.takeUnless { hasMultilineBody }
     val immediateAudio = visibleUrls?.audio.orEmpty()
     val automaticRemoteMedia = LocalAutomaticRemoteMedia.current
     var manualLinkMediaConsent by rememberSaveable(msg.id, linkUrl, networkId) { mutableStateOf(false) }
@@ -2317,6 +2319,7 @@ private fun MessageRow(
                         formattedTime = formattedTime,
                         isSelf = msg.isSelf,
                         isBot = msg.isBot,
+                        encrypted = msg.encrypted,
                         kind = msg.kind,
                         showSender = showSender,
                         onSenderPositioned = measureNick,
@@ -2437,6 +2440,7 @@ private fun MessageRow(
                 isSelf = msg.isSelf,
                 dimmed = dimmed,
                 formattedTime = if (standaloneAudio) formattedTime else null,
+                messageEncrypted = standaloneAudio && msg.encrypted,
                 pending = msg.pendingLabel != null,
                 failed = msg.failed,
                 origin = audioOrigin,

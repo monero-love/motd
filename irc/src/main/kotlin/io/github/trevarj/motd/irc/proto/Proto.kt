@@ -15,6 +15,7 @@ data class IrcMessage(
     val params: List<String> = emptyList(),
     val wireSequence: Long = 0L,
     val selfNickAtRead: String? = null,
+    val encrypted: Boolean = false, // local authentication result, never serialized
 ) {
     companion object {
         /** Max bytes for the non-tag portion including CRLF. */

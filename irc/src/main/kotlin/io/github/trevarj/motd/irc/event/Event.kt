@@ -89,6 +89,7 @@ sealed interface IrcEvent {
         val isSelf: Boolean, // echo-message or self-inserted
         val replyToMsgid: String?, // +draft/reply
         val isBot: Boolean = false, // IRCv3 bot message tag
+        val encrypted: Boolean = false,
     ) : IrcEvent
 
     data class TagMessage( // TAGMSG: typing + react
